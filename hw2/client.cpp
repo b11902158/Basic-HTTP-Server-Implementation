@@ -5,7 +5,9 @@
 #include<arpa/inet.h>
 #include<sys/ioctl.h>
 #include<net/if.h>
-#include<unistd.h> 
+#include<unistd.h>
+#include <iostream>
+using namespace std;
 
 #define BUFF_SIZE 1024
 #define PORT 9999

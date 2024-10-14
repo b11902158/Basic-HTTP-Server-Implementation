@@ -5,16 +5,23 @@
 #include<arpa/inet.h>
 #include<sys/ioctl.h>
 #include<net/if.h>
-#include<unistd.h> 
+#include<unistd.h>
+#include <iostream>
+using namespace std;
 
 #define PORT 9999
 #define ERR_EXIT(a){ perror(a); exit(1); }
 
 int main(int argc, char *argv[]){
+    if(argc != 2){
+        fprintf(stderr, "Usage: ./ server [port]\r\n");
+        return -1;
+    }
+
     int listenfd, connfd;
     struct sockaddr_in server_addr, client_addr;
     int client_addr_len = sizeof(client_addr);
-    char *message = "Hello World!";
+    const char *message = "Hello World!";
 
     // Get socket file descriptor
     if((listenfd = socket(AF_INET , SOCK_STREAM , 0)) < 0){
