@@ -1,9 +1,9 @@
 .PHONY: all clean
 
 all: server client
-server: server.c
-	gcc -Wall -o server server.c
-client: client.c
-	gcc -Wall -o client client.c
+server: server.cpp
+	g++ -Wall -o server server.cpp
+client: client.cpp
+	g++ -Wall -o client client.cpp
 clean:
 	@rm -rf server client 
