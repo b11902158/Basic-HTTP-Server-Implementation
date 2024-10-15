@@ -14,6 +14,11 @@ using namespace std;
 #define ERR_EXIT(a){ perror(a); exit(1); }
 
 int main(int argc , char *argv[]){
+    if(argc != 3 && argc != 4){
+        fprintf(stderr, "Usage: ./ client [host] [port] [username:password]");
+        return -1;
+    }
+
     int sockfd;
     struct sockaddr_in addr;
     char buffer[BUFF_SIZE] = {};
