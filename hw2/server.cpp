@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <string>
 #include <cstring>
+#include <map>
 #include <iostream>
 using namespace std;
 
@@ -18,6 +19,11 @@ using namespace std;
 #define ERR_EXIT(a){ perror(a); exit(1); }
 #define MAX_CONN 100
 #define BUFFER_SIZE 4096
+
+struct Req {
+    bool isclosed;
+    bool authorized;
+};
 
 static char encoding_table[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
                                 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
@@ -29,12 +35,11 @@ static char encoding_table[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
                                 '4', '5', '6', '7', '8', '9', '+', '/'};
 static char *decoding_table = NULL;
 static int mod_table[] = {0, 2, 1};
-char *base64_encode(const unsigned char *data, size_t input_length, size_t *output_length);
 unsigned char *base64_decode(const char *data, size_t input_length, size_t *output_length);
 void build_decoding_table();
 void base64_cleanup();
 
-bool handle_request(int client_fd);
+Req handle_request(int client_fd, bool isAuthenticated);
 void send_index_html(int connfd);
 void send_401(int client_fd);
 
@@ -73,6 +78,7 @@ int main(int argc, char *argv[]){
     struct pollfd fds[MAX_CONN + 1];
     fds[0].fd = listenfd;
     fds[0].events = POLLIN;
+    map<int, bool> isAuthenticated;
     for (int i = 1; i <= MAX_CONN; i++) {
         fds[i].fd = -1;
     }
@@ -88,43 +94,87 @@ int main(int argc, char *argv[]){
             if((connfd = accept(listenfd, (struct sockaddr *)&client_addr, (socklen_t*)&client_addr_len)) < 0){
                 ERR_EXIT("accept()");
             }
+            //printf("connfd: %d\n",connfd);
             send_index_html(connfd);
-            for (int i = 1; i <= MAX_CONN; i++) {
-                if (fds[i].fd == -1) {
+            for (int i = 1; i <= MAX_CONN; i++){
+                if (fds[i].fd == -1){
                     fds[i].fd = connfd;
                     fds[i].events = POLLIN;
+                    isAuthenticated[connfd] = false;
                     break;
                 }
             }
         }
 
         for(int i = 1; i <= MAX_CONN; i++){
-            if (fds[i].revents & POLLIN) {
-                bool ifclosed = handle_request(fds[i].fd);
-                if (ifclosed){
+            if (fds[i].revents & POLLIN){
+                Req request = handle_request(fds[i].fd, isAuthenticated[fds[i].fd]);
+                if (request.isclosed){
                     close(fds[i].fd);
                     fds[i].fd = -1;
                 }
+                fds[i].revents = 0;
             }
         }
     }
     close(listenfd);
 }
 
-bool handle_request(int client_fd){
-    char buffer[BUFFER_SIZE];
-    memset(buffer, 0, BUFFER_SIZE);
-    read(client_fd, buffer, BUFFER_SIZE);
+bool connection_is_close(char *buffer){
     string request(buffer);
     size_t connection_pos = request.find("Connection:");
-    if (connection_pos != string::npos) {
+    if(connection_pos != string::npos){
         string connection_value = request.substr(connection_pos + 11);
-        cout << request << "\r\n";
         if (connection_value.find("Close") != string::npos){
             return true;
         }
     }
     return false;
+}
+
+bool check_authorize(char *buffer, int client_fd){
+    string request(buffer);
+    string authHeader = "Authorization: Basic ";
+    size_t authorization_pos = request.find(authHeader);
+    if(authorization_pos != string::npos){
+        size_t startPos = authorization_pos + authHeader.length();
+        size_t endPos = request.find("\r\n", startPos);
+        string base64code = request.substr(startPos, endPos - startPos);
+        size_t output_length;
+        unsigned char *decoded = base64_decode(base64code.c_str(), base64code.length(), &output_length);
+        string user_and_passwd(reinterpret_cast<char*>(decoded), output_length);
+        cout << user_and_passwd << endl;
+        FILE *file = fopen("secret", "r");
+        char file_buffer[BUFFER_SIZE];
+        memset(file_buffer, 0, BUFFER_SIZE);
+        if(file != NULL)
+            fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
+        fclose(file);
+        string credentials(file_buffer);
+        size_t pos = credentials.find(user_and_passwd);
+        if(pos != string::npos){
+            send_401(client_fd);
+            return false;
+        }
+        else
+            return true;
+    }
+    return false;
+}
+
+Req handle_request(int client_fd, bool isAuthenticated){
+    Req requestbool;
+    char buffer[BUFFER_SIZE];
+    memset(buffer, 0, BUFFER_SIZE);
+    read(client_fd, buffer, BUFFER_SIZE);
+    printf("%s\n",buffer);
+    if(connection_is_close(buffer) || buffer[0] == '\0'){
+        requestbool.isclosed = true;
+        return requestbool;
+    }
+    requestbool.isclosed = false;
+    requestbool.authorized = check_authorize(buffer, client_fd);
+    return requestbool;
 }
 
 void send_index_html(int connfd){
@@ -181,29 +231,7 @@ void send_404(int client_fd){
     return;
 }
 
-char *base64_encode(const unsigned char *data,
-                    size_t input_length,
-                    size_t *output_length) {
-    *output_length = 4 * ((input_length + 2) / 3);
-    char *encoded_data = (char *)malloc(*output_length);
-    if (encoded_data == NULL) return NULL;
-    for (int i = 0, j = 0; i < input_length;) {
-        uint32_t octet_a = i < input_length ? (unsigned char)data[i++] : 0;
-        uint32_t octet_b = i < input_length ? (unsigned char)data[i++] : 0;
-        uint32_t octet_c = i < input_length ? (unsigned char)data[i++] : 0;
-        uint32_t triple = (octet_a << 0x10) + (octet_b << 0x08) + octet_c;
-        encoded_data[j++] = encoding_table[(triple >> 3 * 6) & 0x3F];
-        encoded_data[j++] = encoding_table[(triple >> 2 * 6) & 0x3F];
-        encoded_data[j++] = encoding_table[(triple >> 1 * 6) & 0x3F];
-        encoded_data[j++] = encoding_table[(triple >> 0 * 6) & 0x3F];
-    }
-    for (int i = 0; i < mod_table[input_length % 3]; i++)
-        encoded_data[*output_length - 1 - i] = '=';
-    return encoded_data;
-}
-unsigned char *base64_decode(const char *data,
-                             size_t input_length,
-                             size_t *output_length) {
+unsigned char *base64_decode(const char *data, size_t input_length, size_t *output_length) {
     if (decoding_table == NULL) build_decoding_table();
     if (input_length % 4 != 0) return NULL;
     *output_length = input_length / 4 * 3;
