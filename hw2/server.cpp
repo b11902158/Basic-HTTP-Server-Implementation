@@ -17,7 +17,7 @@ using namespace std;
 
 #define PORT 9999
 #define ERR_EXIT(a){ perror(a); exit(1); }
-#define MAX_CONN 100
+#define MAX_CONN 500
 #define BUFFER_SIZE 4096
 
 struct Req {
@@ -40,8 +40,12 @@ void build_decoding_table();
 void base64_cleanup();
 
 Req handle_request(int client_fd, bool isAuthenticated);
+void send_html(char* buffer, int connfd, bool isAuthenticated);
 void send_index_html(int connfd);
 void send_401(int client_fd);
+void send_404(int client_fd);
+void send_405_get(int client_fd);
+void send_405_post(int client_fd);
 
 int main(int argc, char *argv[]){
     if(argc != 2){
@@ -84,7 +88,7 @@ int main(int argc, char *argv[]){
     }
     int activity;
     while(1){
-        activity =  poll(fds, MAX_CONN + 1, -1);
+        activity = poll(fds, MAX_CONN + 1, -1);
         if (activity < 0) {
             ERR_EXIT("poll()");
         }
@@ -94,8 +98,6 @@ int main(int argc, char *argv[]){
             if((connfd = accept(listenfd, (struct sockaddr *)&client_addr, (socklen_t*)&client_addr_len)) < 0){
                 ERR_EXIT("accept()");
             }
-            //printf("connfd: %d\n",connfd);
-            send_index_html(connfd);
             for (int i = 1; i <= MAX_CONN; i++){
                 if (fds[i].fd == -1){
                     fds[i].fd = connfd;
@@ -113,7 +115,6 @@ int main(int argc, char *argv[]){
                     close(fds[i].fd);
                     fds[i].fd = -1;
                 }
-                fds[i].revents = 0;
             }
         }
     }
@@ -122,10 +123,13 @@ int main(int argc, char *argv[]){
 
 bool connection_is_close(char *buffer){
     string request(buffer);
-    size_t connection_pos = request.find("Connection:");
-    if(connection_pos != string::npos){
-        string connection_value = request.substr(connection_pos + 11);
-        if (connection_value.find("Close") != string::npos){
+    string conn = "Connection: ";
+    size_t conn_pos = request.find(conn);
+    if(conn_pos != string::npos){
+        size_t startPos = conn_pos + conn.length();
+        size_t endPos = request.find("\r\n", startPos);
+        string conn_value = request.substr(startPos, endPos - startPos);
+        if (conn_value.find("Close") != string::npos){
             return true;
         }
     }
@@ -174,7 +178,23 @@ Req handle_request(int client_fd, bool isAuthenticated){
     }
     requestbool.isclosed = false;
     requestbool.authorized = check_authorize(buffer, client_fd);
+    send_html(buffer, client_fd, isAuthenticated);
     return requestbool;
+}
+
+void send_html(char* buffer, int connfd, bool isAuthenticated){
+    string request(buffer);
+    size_t method_len = request.find(" ");
+    string method = request.substr(0, method_len);
+    size_t endPos = request.find(" ", method_len+1);
+    string route = request.substr(method_len+1, endPos - method_len - 1);
+    cout << "method:" << method << " " << "route:" << route;
+    if(route == "/"){
+        if(method == "GET")
+            send_index_html(connfd);
+        else
+            send_405_get(connfd);
+    }
 }
 
 void send_index_html(int connfd){
@@ -183,7 +203,6 @@ void send_index_html(int connfd){
     memset(file_buffer, 0, BUFFER_SIZE);
     size_t bytes_read = fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
-
     const char *response_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
@@ -192,11 +211,8 @@ void send_index_html(int connfd){
         "\r\n";
     char header_buffer[BUFFER_SIZE];
     snprintf(header_buffer, sizeof(header_buffer), response_header, bytes_read);
-
+    strcat(header_buffer, file_buffer);
     if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
-        ERR_EXIT("send()");
-    }
-    if(send(connfd, file_buffer, strlen(file_buffer), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
@@ -226,6 +242,32 @@ void send_404(int client_fd){
     "\r\n"
     "Not Found\n";
     if(send(client_fd, response_404, strlen(response_404), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
+void send_405_get(int client_fd){
+    const char *response_405 =
+    "HTTP/1.1 405 Method Not Allowed\r\n"
+    "Server: CN2024Server /1.0\r\n"
+    "Allow: GET\r\n"
+    "Content-Length: 0\r\n"
+    "\r\n";
+    if(send(client_fd, response_405, strlen(response_405), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
+void send_405_post(int client_fd){
+    const char *response_405 =
+    "HTTP/1.1 405 Method Not Allowed\r\n"
+    "Server: CN2024Server /1.0\r\n"
+    "Allow: POST\r\n"
+    "Content-Length: 0\r\n"
+    "\r\n";
+    if(send(client_fd, response_405, strlen(response_405), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
