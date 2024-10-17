@@ -190,7 +190,7 @@ void send_something(char* buffer, int connfd, bool isAuthenticated){
         else
             send_405_get(connfd);
     }
-    if(route == "/upload/file"){
+    else if(route == "/upload/file"){
         if(method != "GET")
             send_405_get(connfd);
         else{
@@ -202,7 +202,7 @@ void send_something(char* buffer, int connfd, bool isAuthenticated){
             }
         }
     }
-    if(route == "/upload/video"){
+    else if(route == "/upload/video"){
         if(method != "GET")
             send_405_get(connfd);
         else{
@@ -214,8 +214,10 @@ void send_something(char* buffer, int connfd, bool isAuthenticated){
             }
         }
     }
-    else
+    else{
+        cout << "wrong route: \"" << route << "\"" << endl;
         send_404(connfd);
+    }
 }
 
 void send_html(int connfd, FILE *file){
