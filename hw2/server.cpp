@@ -37,7 +37,7 @@ unsigned char *base64_decode(const char *data, size_t input_length, size_t *outp
 void build_decoding_table();
 void base64_cleanup();
 
-Req handle_request(int client_fd, bool isAuthenticated);
+Req handle_request(int client_fd, char *buffer, bool isAuthenticated);
 void send_something(char* buffer, int connfd, bool isAuthenticated);
 void send_html(int connfd, FILE *file);
 void send_401(int client_fd);
@@ -75,22 +75,23 @@ int main(int argc, char *argv[]){
     fds[0].fd = listenfd;
     fds[0].events = POLLIN;
     map<int, bool> isAuthenticated;
-    for (int i = 1; i <= MAX_CONN; i++) {
+    for(int i = 1; i <= MAX_CONN; i++){
         fds[i].fd = -1;
     }
     int activity;
+    char buffer[BUFFER_SIZE];
     while(1){
         activity = poll(fds, MAX_CONN + 1, -1);
-        if (activity < 0) {
+        if(activity < 0){
             ERR_EXIT("poll()");
         }
-        if (fds[0].revents & POLLIN){
+        if(fds[0].revents & POLLIN){
             // Accept the client and get client file descriptor
             if((connfd = accept(listenfd, (struct sockaddr *)&client_addr, (socklen_t*)&client_addr_len)) < 0){
                 ERR_EXIT("accept()");
             }
-            for (int i = 1; i <= MAX_CONN; i++){
-                if (fds[i].fd == -1){
+            for(int i = 1; i <= MAX_CONN; i++){
+                if(fds[i].fd == -1){
                     fds[i].fd = connfd;
                     fds[i].events = POLLIN;
                     isAuthenticated[connfd] = false;
@@ -100,14 +101,22 @@ int main(int argc, char *argv[]){
         }
         for(int i = 1; i <= MAX_CONN; i++){
             if(fds[i].revents & POLLIN){
-                Req request = handle_request(fds[i].fd, isAuthenticated[fds[i].fd]);
-                if(request.isclosed){
+                memset(buffer, 0, BUFFER_SIZE);
+                size_t readsize = read(fds[i].fd, buffer, BUFFER_SIZE);
+                cout << "client_fd: " << fds[i].fd  << " readsize: " << readsize << endl;
+                if(readsize == 0){
                     close(fds[i].fd);
                     fds[i].fd = -1;
-                    continue;
                 }
-                if(request.authorized)
-                    isAuthenticated[fds[i].fd] = true;
+                else{
+                    Req request = handle_request(fds[i].fd, buffer, isAuthenticated[fds[i].fd]);
+                    if(request.isclosed){
+                        close(fds[i].fd);
+                        fds[i].fd = -1;
+                    }
+                    if(request.authorized)
+                        isAuthenticated[fds[i].fd] = true;
+                }          
             }
         }
     }
@@ -158,17 +167,9 @@ bool check_authorize(char *buffer, int client_fd){
     return false;
 }
 
-Req handle_request(int client_fd, bool isAuthenticated){
+Req handle_request(int client_fd, char *buffer, bool isAuthenticated){
     Req requestbool;
-    char buffer[BUFFER_SIZE];
-    memset(buffer, 0, BUFFER_SIZE);
-    read(client_fd, buffer, BUFFER_SIZE);
-    if(buffer[0] == '\0' || connection_is_close(buffer)){ // I don't know why.
-        requestbool.isclosed = true;
-        requestbool.authorized = false;
-        return requestbool;
-    }
-    requestbool.isclosed = false;
+    requestbool.isclosed = connection_is_close(buffer);
     requestbool.authorized = check_authorize(buffer, client_fd);
     isAuthenticated |= requestbool.authorized;
     send_something(buffer, client_fd, isAuthenticated);
