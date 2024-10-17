@@ -15,7 +15,6 @@
 #include <iostream>
 using namespace std;
 
-#define PORT 9999
 #define ERR_EXIT(a){ perror(a); exit(1); }
 #define MAX_CONN 500
 #define BUFFER_SIZE 4096
@@ -34,14 +33,13 @@ static char encoding_table[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
                                 'w', 'x', 'y', 'z', '0', '1', '2', '3',
                                 '4', '5', '6', '7', '8', '9', '+', '/'};
 static char *decoding_table = NULL;
-static int mod_table[] = {0, 2, 1};
 unsigned char *base64_decode(const char *data, size_t input_length, size_t *output_length);
 void build_decoding_table();
 void base64_cleanup();
 
 Req handle_request(int client_fd, bool isAuthenticated);
-void send_html(char* buffer, int connfd, bool isAuthenticated);
-void send_index_html(int connfd);
+void send_something(char* buffer, int connfd, bool isAuthenticated);
+void send_html(int connfd, FILE *file);
 void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
@@ -53,32 +51,26 @@ int main(int argc, char *argv[]){
         return -1;
     }
     int port = atoi(argv[1]);
-
     int listenfd, connfd;
     struct sockaddr_in server_addr, client_addr;
     int client_addr_len = sizeof(client_addr);
-
     // Get socket file descriptor
     if((listenfd = socket(AF_INET , SOCK_STREAM , 0)) < 0){
         ERR_EXIT("socket()");
     }
-
     // Set server address information
     bzero(&server_addr, sizeof(server_addr)); // erase the data
     server_addr.sin_family = AF_INET;
     server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
     server_addr.sin_port = htons(port);
-
     // Bind the server file descriptor to the server address
     if(bind(listenfd, (struct sockaddr *)&server_addr , sizeof(server_addr)) < 0){
         ERR_EXIT("bind()");
     }
-
     // Listen on the server file descriptor
     if(listen(listenfd , 3) < 0){
         ERR_EXIT("listen()");
     }
-
     struct pollfd fds[MAX_CONN + 1];
     fds[0].fd = listenfd;
     fds[0].events = POLLIN;
@@ -92,7 +84,6 @@ int main(int argc, char *argv[]){
         if (activity < 0) {
             ERR_EXIT("poll()");
         }
-
         if (fds[0].revents & POLLIN){
             // Accept the client and get client file descriptor
             if((connfd = accept(listenfd, (struct sockaddr *)&client_addr, (socklen_t*)&client_addr_len)) < 0){
@@ -107,14 +98,16 @@ int main(int argc, char *argv[]){
                 }
             }
         }
-
         for(int i = 1; i <= MAX_CONN; i++){
-            if (fds[i].revents & POLLIN){
+            if(fds[i].revents & POLLIN){
                 Req request = handle_request(fds[i].fd, isAuthenticated[fds[i].fd]);
-                if (request.isclosed){
+                if(request.isclosed){
                     close(fds[i].fd);
                     fds[i].fd = -1;
+                    continue;
                 }
+                if(request.authorized)
+                    isAuthenticated[fds[i].fd] = true;
             }
         }
     }
@@ -129,7 +122,7 @@ bool connection_is_close(char *buffer){
         size_t startPos = conn_pos + conn.length();
         size_t endPos = request.find("\r\n", startPos);
         string conn_value = request.substr(startPos, endPos - startPos);
-        if (conn_value.find("Close") != string::npos){
+        if (strcasecmp("close", conn_value.c_str()) == 0){
             return true;
         }
     }
@@ -147,7 +140,6 @@ bool check_authorize(char *buffer, int client_fd){
         size_t output_length;
         unsigned char *decoded = base64_decode(base64code.c_str(), base64code.length(), &output_length);
         string user_and_passwd(reinterpret_cast<char*>(decoded), output_length);
-        cout << user_and_passwd << endl;
         FILE *file = fopen("secret", "r");
         char file_buffer[BUFFER_SIZE];
         memset(file_buffer, 0, BUFFER_SIZE);
@@ -156,7 +148,7 @@ bool check_authorize(char *buffer, int client_fd){
         fclose(file);
         string credentials(file_buffer);
         size_t pos = credentials.find(user_and_passwd);
-        if(pos != string::npos){
+        if(pos == string::npos){
             send_401(client_fd);
             return false;
         }
@@ -171,34 +163,61 @@ Req handle_request(int client_fd, bool isAuthenticated){
     char buffer[BUFFER_SIZE];
     memset(buffer, 0, BUFFER_SIZE);
     read(client_fd, buffer, BUFFER_SIZE);
-    printf("%s\n",buffer);
-    if(connection_is_close(buffer) || buffer[0] == '\0'){
+    if(buffer[0] == '\0' || connection_is_close(buffer)){ // I don't know why.
         requestbool.isclosed = true;
+        requestbool.authorized = false;
         return requestbool;
     }
     requestbool.isclosed = false;
     requestbool.authorized = check_authorize(buffer, client_fd);
-    send_html(buffer, client_fd, isAuthenticated);
+    isAuthenticated |= requestbool.authorized;
+    send_something(buffer, client_fd, isAuthenticated);
     return requestbool;
 }
 
-void send_html(char* buffer, int connfd, bool isAuthenticated){
+void send_something(char* buffer, int connfd, bool isAuthenticated){
     string request(buffer);
     size_t method_len = request.find(" ");
     string method = request.substr(0, method_len);
     size_t endPos = request.find(" ", method_len+1);
     string route = request.substr(method_len+1, endPos - method_len - 1);
-    cout << "method:" << method << " " << "route:" << route;
     if(route == "/"){
-        if(method == "GET")
-            send_index_html(connfd);
+        if(method == "GET"){
+            FILE *file = fopen("web/index.html", "r");
+            send_html(connfd, file);
+        }
         else
             send_405_get(connfd);
     }
+    if(route == "/upload/file"){
+        if(method != "GET")
+            send_405_get(connfd);
+        else{
+            if(isAuthenticated == false)
+                send_401(connfd);
+            else{
+                FILE *file = fopen("web/uploadf.html", "r");
+                send_html(connfd, file);
+            }
+        }
+    }
+    if(route == "/upload/video"){
+        if(method != "GET")
+            send_405_get(connfd);
+        else{
+            if(isAuthenticated == false)
+                send_401(connfd);
+            else{
+                FILE *file = fopen("web/uploadv.html", "r");
+                send_html(connfd, file);
+            }
+        }
+    }
+    else
+        send_404(connfd);
 }
 
-void send_index_html(int connfd){
-    FILE *file = fopen("web/index.html", "r");
+void send_html(int connfd, FILE *file){
     char file_buffer[BUFFER_SIZE];
     memset(file_buffer, 0, BUFFER_SIZE);
     size_t bytes_read = fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
@@ -273,7 +292,8 @@ void send_405_post(int client_fd){
     return;
 }
 
-unsigned char *base64_decode(const char *data, size_t input_length, size_t *output_length) {
+unsigned char *base64_decode(const char *data_original, size_t input_length, size_t *output_length){
+    const unsigned char *data = (const unsigned char *)data_original;
     if (decoding_table == NULL) build_decoding_table();
     if (input_length % 4 != 0) return NULL;
     *output_length = input_length / 4 * 3;
@@ -281,7 +301,7 @@ unsigned char *base64_decode(const char *data, size_t input_length, size_t *outp
     if (data[input_length - 2] == '=') (*output_length)--;
     unsigned char *decoded_data = (unsigned char *)malloc(*output_length);
     if (decoded_data == NULL) return NULL;
-    for (int i = 0, j = 0; i < input_length;) {
+    for (size_t i = 0, j = 0; i < input_length;) {
         uint32_t sextet_a = data[i] == '=' ? 0 & i++ : decoding_table[data[i++]];
         uint32_t sextet_b = data[i] == '=' ? 0 & i++ : decoding_table[data[i++]];
         uint32_t sextet_c = data[i] == '=' ? 0 & i++ : decoding_table[data[i++]];

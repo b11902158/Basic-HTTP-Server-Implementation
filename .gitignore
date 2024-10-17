@@ -6,3 +6,7 @@ hw2/files
 server
 client
 .vscode
+
+tmp
+tmp.cpp
+secret
