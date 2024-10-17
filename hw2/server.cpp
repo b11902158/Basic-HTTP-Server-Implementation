@@ -157,22 +157,25 @@ bool check_authorize(char *buffer, int client_fd){
         fclose(file);
         string credentials(file_buffer);
         size_t pos = credentials.find(user_and_passwd);
-        if(pos == string::npos){
-            send_401(client_fd);
-            return false;
-        }
-        else
+        if(pos != string::npos)
             return true;
+        else
+            return false;
     }
     return false;
 }
 
 Req handle_request(int client_fd, char *buffer, bool isAuthenticated){
+    const char* headerEnd = strstr(buffer, "\r\n\r\n");
+    size_t headerLength = headerEnd - buffer + 4;
+    char* headers = new char[headerLength + 1];
+    strncpy(headers, buffer, headerLength);
+    headers[headerLength] = '\0';
     Req requestbool;
-    requestbool.isclosed = connection_is_close(buffer);
-    requestbool.authorized = check_authorize(buffer, client_fd);
+    requestbool.isclosed = connection_is_close(headers);
+    requestbool.authorized = check_authorize(headers, client_fd);
     isAuthenticated |= requestbool.authorized;
-    send_something(buffer, client_fd, isAuthenticated);
+    send_something(headers, client_fd, isAuthenticated);
     return requestbool;
 }
 
