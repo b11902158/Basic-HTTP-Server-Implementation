@@ -7,8 +7,12 @@
 #include<sys/ioctl.h>
 #include<net/if.h>
 #include<unistd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <poll.h>
 #include <stdint.h>
+#include <dirent.h>
+#include <vector>
 #include <string>
 #include <cstring>
 #include <map>
@@ -40,6 +44,7 @@ void base64_cleanup();
 Req handle_request(int client_fd, char *buffer, bool isAuthenticated);
 void send_something(char* buffer, int connfd, bool isAuthenticated);
 void send_html(int connfd, FILE *file);
+void send_list_html(int connfd, bool isfile);
 void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
@@ -50,6 +55,14 @@ int main(int argc, char *argv[]){
         fprintf(stderr, "Usage: ./ server [port]\r\n");
         return -1;
     }
+
+    vector<string> dirs_to_create = {"web/files", "web/videos", "web/tmp"};
+    struct stat info;
+    for(const auto& dir_name : dirs_to_create){
+        if(stat(dir_name.c_str(), &info) == -1)
+            mkdir(dir_name.c_str(), 0755);
+    }
+
     int port = atoi(argv[1]);
     int listenfd, connfd;
     struct sockaddr_in server_addr, client_addr;
@@ -149,6 +162,7 @@ bool check_authorize(char *buffer, int client_fd){
         size_t output_length;
         unsigned char *decoded = base64_decode(base64code.c_str(), base64code.length(), &output_length);
         string user_and_passwd(reinterpret_cast<char*>(decoded), output_length);
+        free(decoded);
         FILE *file = fopen("secret", "r");
         char file_buffer[BUFFER_SIZE];
         memset(file_buffer, 0, BUFFER_SIZE);
@@ -156,7 +170,7 @@ bool check_authorize(char *buffer, int client_fd){
             fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
         fclose(file);
         string credentials(file_buffer);
-        size_t pos = credentials.find(user_and_passwd);
+        size_t pos = credentials.find(user_and_passwd);// 114:5 can be authorized, wrong
         if(pos != string::npos)
             return true;
         else
@@ -217,6 +231,18 @@ void send_something(char* buffer, int connfd, bool isAuthenticated){
             }
         }
     }
+    else if(route == "/file/"){
+        if(method != "GET")
+            send_405_get(connfd);
+        else
+            send_list_html(connfd, true);
+    }
+    else if(route == "/video/"){
+        if(method != "GET")
+            send_405_get(connfd);
+        else
+            send_list_html(connfd, false);
+    }
     else{
         cout << "wrong route: \"" << route << "\"" << endl;
         send_404(connfd);
@@ -243,6 +269,62 @@ void send_html(int connfd, FILE *file){
     return;
 }
 
+void send_list_html(int connfd, bool isfile){
+    FILE *file;
+    if(isfile)
+        file = fopen("web/listf.rhtml", "r");
+    else
+        file = fopen("web/listv.rhtml", "r");
+    char file_buffer[BUFFER_SIZE];
+    memset(file_buffer, 0, BUFFER_SIZE);
+    fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
+    fclose(file);
+    string rhtml(file_buffer);
+    string tag_f = "<?FILE_LIST?>";
+    string tag_v = "<?VIDEO_LIST?>";
+    size_t pos;
+    if(isfile)
+        pos = rhtml.find(tag_f);
+    else
+        pos = rhtml.find(tag_v);
+    vector<string> list;
+    DIR *dir;
+    if(isfile)
+        dir = opendir("web/files");
+    else
+        dir = opendir("web/videos");
+    struct dirent *ent;
+    while((ent = readdir(dir)) != NULL){
+        if(ent->d_type == DT_REG)
+            list.push_back(ent->d_name);
+    }
+    closedir(dir);
+    string list_html;
+    if(isfile){
+        for(const string &filename : list)
+            list_html += "<tr><td><a href=\"/api/file/" + filename + "\">" + filename + "</a></td></tr>\n";
+        rhtml.replace(pos, tag_f.length(), list_html);
+    }
+    else{
+        for(const string &filename : list)
+            list_html += "<tr><td><a href=\"/video/" + filename + "\">" + filename + "</a></td></tr>\n";
+        rhtml.replace(pos, tag_v.length(), list_html);
+    }
+    const char *response_header =
+        "HTTP/1.1 200 OK\r\n"
+        "Server: CN2024Server/1.0\r\n"
+        "Content-Type: text/html\r\n"
+        "Content-Length: %zu\r\n"
+        "\r\n";
+    char header_buffer[BUFFER_SIZE];
+    snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
+    strcat(header_buffer, rhtml.c_str());
+    if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
 void send_401(int client_fd){
     const char *response_401 =
     "HTTP/1.1 401 Unauthorized\r\n"
@@ -251,7 +333,7 @@ void send_401(int client_fd){
     "Content-Type: text/plain\r\n"
     "Content-Length: 13\r\n"
     "\r\n"
-    "Unauthorized\r\n";
+    "Unauthorized\n";
     if(send(client_fd, response_401, strlen(response_401), 0) < 0){
         ERR_EXIT("send()");
     }
