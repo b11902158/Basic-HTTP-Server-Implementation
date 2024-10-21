@@ -1,12 +1,12 @@
-#include<stdio.h>
-#include<stdbool.h>
-#include<stdlib.h>
-#include<string.h>
-#include<sys/socket.h>
-#include<arpa/inet.h>
-#include<sys/ioctl.h>
-#include<net/if.h>
-#include<unistd.h>
+#include <stdio.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <sys/ioctl.h>
+#include <net/if.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <poll.h>
@@ -16,6 +16,7 @@
 #include <string>
 #include <cstring>
 #include <map>
+#include <fstream>
 #include <iostream>
 using namespace std;
 
@@ -42,7 +43,7 @@ void build_decoding_table();
 void base64_cleanup();
 
 Req handle_request(int client_fd, char *buffer, bool isAuthenticated);
-void send_something(char* buffer, int connfd, bool isAuthenticated);
+void send_something(string request, int connfd, bool isAuthenticated);
 void send_html(int connfd, FILE *file);
 void send_list_html(int connfd, bool isfile);
 void send_401(int client_fd);
@@ -136,8 +137,7 @@ int main(int argc, char *argv[]){
     close(listenfd);
 }
 
-bool connection_is_close(char *buffer){
-    string request(buffer);
+bool connection_is_close(string request){
     string conn = "Connection: ";
     size_t conn_pos = request.find(conn);
     if(conn_pos != string::npos){
@@ -151,8 +151,7 @@ bool connection_is_close(char *buffer){
     return false;
 }
 
-bool check_authorize(char *buffer, int client_fd){
-    string request(buffer);
+bool check_authorize(string request, int client_fd){
     string authHeader = "Authorization: Basic ";
     size_t authorization_pos = request.find(authHeader);
     if(authorization_pos != string::npos){
@@ -163,28 +162,25 @@ bool check_authorize(char *buffer, int client_fd){
         unsigned char *decoded = base64_decode(base64code.c_str(), base64code.length(), &output_length);
         string user_and_passwd(reinterpret_cast<char*>(decoded), output_length);
         free(decoded);
-        FILE *file = fopen("secret", "r");
-        char file_buffer[BUFFER_SIZE];
-        memset(file_buffer, 0, BUFFER_SIZE);
-        if(file != NULL)
-            fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
-        fclose(file);
-        string credentials(file_buffer);
-        size_t pos = credentials.find(user_and_passwd);// 114:5 can be authorized, wrong
-        if(pos != string::npos)
-            return true;
-        else
-            return false;
+        ifstream secret("secret");
+        string line;
+        while(getline(secret, line)){
+            if(user_and_passwd == line){
+                secret.close();
+                return true;
+            }
+        }
+        secret.close();
     }
     return false;
 }
 
 Req handle_request(int client_fd, char *buffer, bool isAuthenticated){
-    const char* headerEnd = strstr(buffer, "\r\n\r\n");
-    size_t headerLength = headerEnd - buffer + 4;
-    char* headers = new char[headerLength + 1];
-    strncpy(headers, buffer, headerLength);
-    headers[headerLength] = '\0';
+    string request(buffer);
+    size_t headerEnd = request.find("\r\n\r\n");
+    size_t headerLength = headerEnd + 4;
+    string headers = request.substr(0, headerLength);
+    string body = request.substr(headerLength);
     Req requestbool;
     requestbool.isclosed = connection_is_close(headers);
     requestbool.authorized = check_authorize(headers, client_fd);
@@ -193,8 +189,7 @@ Req handle_request(int client_fd, char *buffer, bool isAuthenticated){
     return requestbool;
 }
 
-void send_something(char* buffer, int connfd, bool isAuthenticated){
-    string request(buffer);
+void send_something(string request, int connfd, bool isAuthenticated){
     size_t method_len = request.find(" ");
     string method = request.substr(0, method_len);
     size_t endPos = request.find(" ", method_len+1);
