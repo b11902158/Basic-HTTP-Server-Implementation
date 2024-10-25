@@ -42,10 +42,11 @@ unsigned char *base64_decode(const char *data, size_t input_length, size_t *outp
 void build_decoding_table();
 void base64_cleanup();
 
-Req handle_request(int client_fd, char *buffer, bool isAuthenticated);
-void send_something(string request, int connfd, bool isAuthenticated);
+bool handle_request(int client_fd, string request);
+void send_something(string headers, string body, int connfd, bool isAuthenticated);
 void send_html(int connfd, FILE *file);
 void send_list_html(int connfd, bool isfile);
+void send_FileUploaded(int connfd, string headers, string body);
 void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
@@ -88,19 +89,18 @@ int main(int argc, char *argv[]){
     struct pollfd fds[MAX_CONN + 1];
     fds[0].fd = listenfd;
     fds[0].events = POLLIN;
-    map<int, bool> isAuthenticated;
     for(int i = 1; i <= MAX_CONN; i++){
         fds[i].fd = -1;
     }
     int activity;
     char buffer[BUFFER_SIZE];
+    string request;
     while(1){
         activity = poll(fds, MAX_CONN + 1, -1);
         if(activity < 0){
             ERR_EXIT("poll()");
         }
         if(fds[0].revents & POLLIN){
-            // Accept the client and get client file descriptor
             if((connfd = accept(listenfd, (struct sockaddr *)&client_addr, (socklen_t*)&client_addr_len)) < 0){
                 ERR_EXIT("accept()");
             }
@@ -108,28 +108,47 @@ int main(int argc, char *argv[]){
                 if(fds[i].fd == -1){
                     fds[i].fd = connfd;
                     fds[i].events = POLLIN;
-                    isAuthenticated[connfd] = false;
                     break;
                 }
             }
         }
         for(int i = 1; i <= MAX_CONN; i++){
             if(fds[i].revents & POLLIN){
+                request.clear();
                 memset(buffer, 0, BUFFER_SIZE);
-                size_t readsize = read(fds[i].fd, buffer, BUFFER_SIZE);
-                cout << "client_fd: " << fds[i].fd  << " readsize: " << readsize << endl;
-                if(readsize == 0){
+                read(connfd, buffer, BUFFER_SIZE);
+                request.append(buffer);
+                if(request.length() == 0){
+                    cout << "client_fd: " << fds[i].fd  << " readsize: " << request.length() << endl;
                     close(fds[i].fd);
                     fds[i].fd = -1;
                 }
-                else{
-                    Req request = handle_request(fds[i].fd, buffer, isAuthenticated[fds[i].fd]);
-                    if(request.isclosed){
+                else{                    
+                    while(request.find("\r\n\r\n") == string::npos){
+                        memset(buffer, 0, BUFFER_SIZE);
+                        read(connfd, buffer, BUFFER_SIZE);
+                        request.append(buffer);
+                    }
+                    size_t headerEnd = request.find("\r\n\r\n");
+                    string headers = request.substr(0, headerEnd + 4);
+                    string content_length = "Content-Length: ";
+                    size_t clen_pos = request.find(content_length);
+                    if(clen_pos != string::npos){
+                        clen_pos += content_length.length();
+                        size_t clen_end = request.find("\r\n", clen_pos);
+                        string clen = request.substr(clen_pos, clen_end - clen_pos);
+                        while(request.length() != headers.length() + stoi(clen)){
+                            memset(buffer, 0, BUFFER_SIZE);
+                            read(connfd, buffer, BUFFER_SIZE);
+                            request.append(buffer);
+                        }
+                    }
+                    cout << "client_fd: " << fds[i].fd  << " readsize: " << request.length() << endl;
+                    bool isclosed = handle_request(fds[i].fd, request);
+                    if(isclosed){
                         close(fds[i].fd);
                         fds[i].fd = -1;
                     }
-                    if(request.authorized)
-                        isAuthenticated[fds[i].fd] = true;
                 }          
             }
         }
@@ -175,25 +194,22 @@ bool check_authorize(string request, int client_fd){
     return false;
 }
 
-Req handle_request(int client_fd, char *buffer, bool isAuthenticated){
-    string request(buffer);
+bool handle_request(int client_fd, string request){
     size_t headerEnd = request.find("\r\n\r\n");
     size_t headerLength = headerEnd + 4;
     string headers = request.substr(0, headerLength);
     string body = request.substr(headerLength);
-    Req requestbool;
-    requestbool.isclosed = connection_is_close(headers);
-    requestbool.authorized = check_authorize(headers, client_fd);
-    isAuthenticated |= requestbool.authorized;
-    send_something(headers, client_fd, isAuthenticated);
-    return requestbool;
+    bool isclosed = connection_is_close(headers);
+    bool isAuthenticated = check_authorize(headers, client_fd);
+    send_something(headers, body, client_fd, isAuthenticated);
+    return isclosed;
 }
 
-void send_something(string request, int connfd, bool isAuthenticated){
-    size_t method_len = request.find(" ");
-    string method = request.substr(0, method_len);
-    size_t endPos = request.find(" ", method_len+1);
-    string route = request.substr(method_len+1, endPos - method_len - 1);
+void send_something(string headers, string body, int connfd, bool isAuthenticated){
+    size_t method_len = headers.find(" ");
+    string method = headers.substr(0, method_len);
+    size_t endPos = headers.find(" ", method_len+1);
+    string route = headers.substr(method_len+1, endPos - method_len - 1);
     if(route == "/"){
         if(method == "GET"){
             FILE *file = fopen("web/index.html", "r");
@@ -237,6 +253,17 @@ void send_something(string request, int connfd, bool isAuthenticated){
             send_405_get(connfd);
         else
             send_list_html(connfd, false);
+    }
+    else if(route == "/api/file"){
+        size_t ismulti = headers.find("multipart/form-data");
+        if(method != "POST" || ismulti == string::npos)
+            send_405_post(connfd);
+        else{
+            if(isAuthenticated == false)
+                send_401(connfd);
+            else
+                send_FileUploaded(connfd, headers, body);
+        }
     }
     else{
         cout << "wrong route: \"" << route << "\"" << endl;
@@ -315,6 +342,48 @@ void send_list_html(int connfd, bool isfile){
     snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
     strcat(header_buffer, rhtml.c_str());
     if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
+void send_FileUploaded(int connfd, string headers, string body){
+    size_t boundary_pos = headers.find("boundary=");
+    boundary_pos += 9;
+    size_t boundary_end = headers.find("\n", boundary_pos);
+    boundary_end++;
+    string boundary = headers.substr(boundary_pos, boundary_end - boundary_pos);
+    boundary = "--" + boundary;
+    size_t pos = 0;
+    while ((pos = body.find(boundary, pos)) != string::npos){
+        size_t next_part = body.find(boundary, pos + boundary.length());
+        if (next_part == string::npos)
+            break;
+        string sub = body.substr(pos, next_part - pos);
+        size_t sub_header_end = sub.find("\r\n\r\n");
+        sub_header_end += 4;
+        string sub_headers = sub.substr(0, sub_header_end);
+        string sub_body = sub.substr(sub_header_end);
+        size_t filename_pos = sub_headers.find("filename=\"");
+        if (filename_pos != string::npos){
+            filename_pos += 10;
+            size_t filename_end = sub_headers.find("\"", filename_pos);
+            string filename = sub_headers.substr(filename_pos, filename_end - filename_pos);
+            ofstream outfile("web/files/" + filename, ios::binary);
+            sub_body.erase(sub_body.size() - 2);
+            outfile.write(sub_body.c_str(), sub_body.size());
+            outfile.close();
+        }
+        pos = next_part;
+    }
+    const char *response_200 =
+    "HTTP/1.1 200 OK\r\n"
+    "Server: CN2024Server/1.0\r\n"
+    "Content-Type: text/plain\r\n"
+    "Content-Length: 14\r\n"
+    "\r\n"
+    "File Uploaded\n";
+    if(send(connfd, response_200, strlen(response_200), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
