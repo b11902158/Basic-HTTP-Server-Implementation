@@ -43,9 +43,13 @@ void base64_cleanup();
 bool handle_request(int client_fd, string request);
 void send_something(string headers, string body, int connfd, bool isAuthenticated);
 void send_html(int connfd, FILE *file);
-void send_list_html(int connfd, bool isfile);
+void send_files_list_html(int connfd);
+void send_videos_list_html(int connfd);
 void send_FileUploaded(int connfd, string headers, string body);
+void send_VideoUploaded(int connfd, string headers, string body);
+void play_video(int connfd, string dirpath);
 void send_File(int connfd, FILE *file);
+void send_Video(int connfd, FILE *file, string filepath);
 void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
@@ -245,13 +249,25 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
         if(method != "GET")
             send_405_get(connfd);
         else
-            send_list_html(connfd, true);
+            send_files_list_html(connfd);
     }
     else if(route == "/video/"){
         if(method != "GET")
             send_405_get(connfd);
         else
-            send_list_html(connfd, false);
+            send_videos_list_html(connfd);
+    }
+    else if(route.find("/video/") == 0){
+        if(method != "GET")
+            send_405_get(connfd);
+        else{
+            string dirpath = "web/videos/" + route.substr(7);
+            struct stat info;
+            if (stat(dirpath.c_str(), &info) != -1)
+                play_video(connfd, dirpath);
+            else
+                send_404(connfd);
+        }
     }
     else if(route == "/api/file"){
         size_t ismulti = headers.find("multipart/form-data");
@@ -272,6 +288,29 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             FILE *file = fopen(filepath.c_str(), "r");
             if(file != NULL)
                 send_File(connfd, file);
+            else
+                send_404(connfd);
+        }
+    }
+    else if(route == "/api/video"){
+        size_t ismulti = headers.find("multipart/form-data");
+        if(method != "POST" || ismulti == string::npos)
+            send_405_post(connfd);
+        else{
+            if(isAuthenticated == false)
+                send_401(connfd);
+            else
+                send_VideoUploaded(connfd, headers, body);
+        }
+    }
+    else if(route.find("/api/video/") == 0){
+        if(method != "GET")
+            send_405_get(connfd);
+        else{
+            string filepath = "web/videos/" + route.substr(11);
+            FILE *file = fopen(filepath.c_str(), "r");
+            if(file != NULL)
+                send_Video(connfd, file, filepath);
             else
                 send_404(connfd);
         }
@@ -302,12 +341,8 @@ void send_html(int connfd, FILE *file){
     return;
 }
 
-void send_list_html(int connfd, bool isfile){
-    FILE *file;
-    if(isfile)
-        file = fopen("web/listf.rhtml", "r");
-    else
-        file = fopen("web/listv.rhtml", "r");
+void send_files_list_html(int connfd){
+    FILE *file = fopen("web/listf.rhtml", "r");
     char file_buffer[SMALL_BUFFER_SIZE];
     memset(file_buffer, 0, SMALL_BUFFER_SIZE);
     fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
@@ -315,17 +350,9 @@ void send_list_html(int connfd, bool isfile){
     string rhtml(file_buffer);
     string tag_f = "<?FILE_LIST?>";
     string tag_v = "<?VIDEO_LIST?>";
-    size_t pos;
-    if(isfile)
-        pos = rhtml.find(tag_f);
-    else
-        pos = rhtml.find(tag_v);
+    size_t pos = rhtml.find(tag_f);
     vector<string> list;
-    DIR *dir;
-    if(isfile)
-        dir = opendir("web/files");
-    else
-        dir = opendir("web/videos");
+    DIR *dir = opendir("web/files");
     struct dirent *ent;
     while((ent = readdir(dir)) != NULL){
         if(ent->d_type == DT_REG)
@@ -333,16 +360,77 @@ void send_list_html(int connfd, bool isfile){
     }
     closedir(dir);
     string list_html;
-    if(isfile){
-        for(const string &filename : list)
-            list_html += "<tr><td><a href=\"/api/file/" + filename + "\">" + filename + "</a></td></tr>\n";
-        rhtml.replace(pos, tag_f.length(), list_html);
+    for(const string &filename : list)
+        list_html += "<tr><td><a href=\"/api/file/" + filename + "\">" + filename + "</a></td></tr>\n";
+    rhtml.replace(pos, tag_f.length(), list_html);
+    const char *response_header =
+        "HTTP/1.1 200 OK\r\n"
+        "Server: CN2024Server/1.0\r\n"
+        "Content-Type: text/html\r\n"
+        "Content-Length: %zu\r\n"
+        "\r\n";
+    char header_buffer[SMALL_BUFFER_SIZE];
+    snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
+    strcat(header_buffer, rhtml.c_str());
+    if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        ERR_EXIT("send()");
     }
-    else{
-        for(const string &filename : list)
-            list_html += "<tr><td><a href=\"/video/" + filename + "\">" + filename + "</a></td></tr>\n";
-        rhtml.replace(pos, tag_v.length(), list_html);
+    return;
+}
+
+void send_videos_list_html(int connfd){
+    FILE *file;
+    file = fopen("web/listv.rhtml", "r");
+    char file_buffer[SMALL_BUFFER_SIZE];
+    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
+    fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
+    fclose(file);
+    string rhtml(file_buffer);
+    string tag_v = "<?VIDEO_LIST?>";
+    size_t pos = rhtml.find(tag_v);
+    vector<string> list;
+    DIR *dir = opendir("web/videos");
+    struct dirent *ent;
+    while((ent = readdir(dir)) != NULL){
+        if(ent->d_type == DT_DIR && strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0)
+            list.push_back(ent->d_name);
     }
+    closedir(dir);
+    string list_html;
+    for(const string &filename : list)
+        list_html += "<tr><td><a href=\"/video/" + filename + "\">" + filename + "</a></td></tr>\n";
+    rhtml.replace(pos, tag_v.length(), list_html);
+    const char *response_header =
+        "HTTP/1.1 200 OK\r\n"
+        "Server: CN2024Server/1.0\r\n"
+        "Content-Type: text/html\r\n"
+        "Content-Length: %zu\r\n"
+        "\r\n";
+    char header_buffer[SMALL_BUFFER_SIZE];
+    snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
+    strcat(header_buffer, rhtml.c_str());
+    if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
+void play_video(int connfd, string dirpath){
+    string videoname = dirpath.substr(11);
+    string mpd = "\"/api/video/" + videoname + "/dash.mpd\"";
+    FILE *file;
+    file = fopen("web/player.rhtml", "r");
+    char file_buffer[SMALL_BUFFER_SIZE];
+    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
+    fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
+    fclose(file);
+    string rhtml(file_buffer);
+    string tag_v = "<?VIDEO_NAME?>";
+    string tag_m = "<?MPD_PATH?>";
+    size_t pos = rhtml.find(tag_v);
+    rhtml.replace(pos, tag_v.length(), videoname);
+    pos = rhtml.find(tag_m);
+    rhtml.replace(pos, tag_m.length(), mpd);
     const char *response_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
@@ -400,6 +488,61 @@ void send_FileUploaded(int connfd, string headers, string body){
     return;
 }
 
+void send_VideoUploaded(int connfd, string headers, string body){
+    string filename;
+    size_t boundary_pos = headers.find("boundary=");
+    boundary_pos += 9;
+    size_t boundary_end = headers.find("\n", boundary_pos);
+    boundary_end++;
+    string boundary = headers.substr(boundary_pos, boundary_end - boundary_pos);
+    boundary = "--" + boundary;
+    size_t pos = 0;
+    while ((pos = body.find(boundary, pos)) != string::npos){
+        size_t next_part = body.find(boundary, pos + boundary.length());
+        if (next_part == string::npos)
+            break;
+        string sub = body.substr(pos, next_part - pos);
+        size_t sub_header_end = sub.find("\r\n\r\n");
+        sub_header_end += 4;
+        string sub_headers = sub.substr(0, sub_header_end);
+        string sub_body = sub.substr(sub_header_end);
+        size_t filename_pos = sub_headers.find("filename=\"");
+        if (filename_pos != string::npos){
+            filename_pos += 10;
+            size_t filename_end = sub_headers.find("\"", filename_pos);
+            filename = sub_headers.substr(filename_pos, filename_end - filename_pos);
+            ofstream outfile("web/tmp/" + filename, ios::binary);
+            sub_body.erase(sub_body.size() - 2);
+            outfile.write(sub_body.c_str(), sub_body.size());
+            outfile.close();
+        }
+        pos = next_part;
+    }
+    string videoname = filename.substr(0, filename.find_last_of("."));
+    string command =
+    "mkdir -p \"web/videos/" + videoname + "\" && "
+    "ffmpeg -re -i \"web/tmp/" + filename + "\" -c:a aac -c:v libx264 "
+    "-map 0 -b:v:1 6M -s:v:1 1920x1080 -profile:v:1 high "
+    "-map 0 -b:v:0 144k -s:v:0 256x144 -profile:v:0 baseline "
+    "-bf 1 -keyint_min 120 -g 120 -sc_threshold 0 -b_strategy 0 "
+    "-ar:a:1 22050 -use_timeline 1 -use_template 1 "
+    "-adaptation_sets \"id=0,streams=v id=1,streams=a\" -f dash "
+    "web/videos/" + videoname + "/dash.mpd "
+    "> /dev/null 2>&1 &";
+    system(command.c_str());
+    const char *response_200 =
+    "HTTP/1.1 200 OK\r\n"
+    "Server: CN2024Server/1.0\r\n"
+    "Content-Type: text/plain\r\n"
+    "Content-Length: 15\r\n"
+    "\r\n"
+    "Video Uploaded\n";
+    if(send(connfd, response_200, strlen(response_200), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
 void send_File(int connfd, FILE *file){
     memset(buffer, 0, BUFFER_SIZE);
     size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
@@ -415,6 +558,35 @@ void send_File(int connfd, FILE *file){
     snprintf(buffer, BUFFER_SIZE, response_header, bytes_read);
     string header(buffer);
     string response = header + content;
+    if(send(connfd, response.c_str(), header.length() + bytes_read, 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
+void send_Video(int connfd, FILE *file, string filepath){
+    memset(buffer, 0, BUFFER_SIZE);
+    size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
+    fclose(file);
+    string content(buffer, bytes_read);
+    string extension = filepath.substr(filepath.find_last_of("."));
+    string contentType; 
+    if(extension == ".mp4" || extension == ".m4v")
+        contentType = "video/mp4";
+    else if(extension == ".m4s")
+        contentType = "video/iso.segment";
+    else if(extension == ".m4a")
+        contentType = "audio/mp4";
+    else if(extension == ".mpd")
+        contentType = "application/dash+xml";
+    string header = 
+        "HTTP/1.1 200 OK\r\n"
+        "Server: CN2024Server/1.0\r\n"
+        "Content-Type: " + contentType + "\r\n"
+        "Content-Length: " + to_string(bytes_read) + "\r\n"
+        "\r\n";
+    string response = header + content;
+    cout << header.length()+bytes_read << endl;
     if(send(connfd, response.c_str(), header.length() + bytes_read, 0) < 0){
         ERR_EXIT("send()");
     }
