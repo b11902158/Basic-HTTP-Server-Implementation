@@ -18,16 +18,14 @@
 #include <map>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+#include <filesystem>
 using namespace std;
 
 #define ERR_EXIT(a){ perror(a); exit(1); }
 #define MAX_CONN 500
-#define BUFFER_SIZE 4096
-
-struct Req {
-    bool isclosed;
-    bool authorized;
-};
+#define BUFFER_SIZE 210000000
+#define SMALL_BUFFER_SIZE 4096
 
 static char encoding_table[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
                                 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
@@ -47,10 +45,12 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
 void send_html(int connfd, FILE *file);
 void send_list_html(int connfd, bool isfile);
 void send_FileUploaded(int connfd, string headers, string body);
+void send_File(int connfd, ifstream &filename);
 void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
 void send_405_post(int client_fd);
+char buffer[BUFFER_SIZE];
 
 int main(int argc, char *argv[]){
     if(argc != 2){
@@ -93,7 +93,6 @@ int main(int argc, char *argv[]){
         fds[i].fd = -1;
     }
     int activity;
-    char buffer[BUFFER_SIZE];
     string request;
     while(1){
         activity = poll(fds, MAX_CONN + 1, -1);
@@ -265,6 +264,18 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
                 send_FileUploaded(connfd, headers, body);
         }
     }
+    else if(route.find("/api/file/") == 0){
+        if(method != "GET")
+            send_405_get(connfd);
+        else{
+            string filepath = "web/files/" + route.substr(10);
+            ifstream file(filepath);
+            if(file.good())
+                send_File(connfd, file);
+            else
+                send_404(connfd);
+        }
+    }
     else{
         cout << "wrong route: \"" << route << "\"" << endl;
         send_404(connfd);
@@ -272,9 +283,9 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
 }
 
 void send_html(int connfd, FILE *file){
-    char file_buffer[BUFFER_SIZE];
-    memset(file_buffer, 0, BUFFER_SIZE);
-    size_t bytes_read = fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
+    char file_buffer[SMALL_BUFFER_SIZE];
+    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
+    size_t bytes_read = fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
     fclose(file);
     const char *response_header =
         "HTTP/1.1 200 OK\r\n"
@@ -282,7 +293,7 @@ void send_html(int connfd, FILE *file){
         "Content-Type: text/html\r\n"
         "Content-Length: %zu\r\n"
         "\r\n";
-    char header_buffer[BUFFER_SIZE];
+    char header_buffer[SMALL_BUFFER_SIZE];
     snprintf(header_buffer, sizeof(header_buffer), response_header, bytes_read);
     strcat(header_buffer, file_buffer);
     if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
@@ -297,9 +308,9 @@ void send_list_html(int connfd, bool isfile){
         file = fopen("web/listf.rhtml", "r");
     else
         file = fopen("web/listv.rhtml", "r");
-    char file_buffer[BUFFER_SIZE];
-    memset(file_buffer, 0, BUFFER_SIZE);
-    fread(file_buffer, sizeof(char), BUFFER_SIZE, file);
+    char file_buffer[SMALL_BUFFER_SIZE];
+    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
+    fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
     fclose(file);
     string rhtml(file_buffer);
     string tag_f = "<?FILE_LIST?>";
@@ -338,7 +349,7 @@ void send_list_html(int connfd, bool isfile){
         "Content-Type: text/html\r\n"
         "Content-Length: %zu\r\n"
         "\r\n";
-    char header_buffer[BUFFER_SIZE];
+    char header_buffer[SMALL_BUFFER_SIZE];
     snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
     strcat(header_buffer, rhtml.c_str());
     if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
@@ -384,6 +395,25 @@ void send_FileUploaded(int connfd, string headers, string body){
     "\r\n"
     "File Uploaded\n";
     if(send(connfd, response_200, strlen(response_200), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    return;
+}
+
+void send_File(int connfd, ifstream &filename){
+    ostringstream content_stream;
+    content_stream << filename.rdbuf();
+    string content = content_stream.str();
+    const char *response_header =
+        "HTTP/1.1 200 OK\r\n"
+        "Server: CN2024Server/1.0\r\n"
+        "Content-Type: text/plain\r\n"
+        "Content-Length: %zu\r\n"
+        "\r\n";
+    memset(buffer, 0, BUFFER_SIZE);
+    snprintf(buffer, BUFFER_SIZE, response_header, content.length());
+    strcat(buffer, content.c_str());
+    if(send(connfd, buffer, strlen(buffer), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
