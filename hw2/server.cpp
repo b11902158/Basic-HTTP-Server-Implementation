@@ -45,7 +45,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
 void send_html(int connfd, FILE *file);
 void send_list_html(int connfd, bool isfile);
 void send_FileUploaded(int connfd, string headers, string body);
-void send_File(int connfd, ifstream &filename);
+void send_File(int connfd, FILE *file);
 void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
@@ -115,8 +115,8 @@ int main(int argc, char *argv[]){
             if(fds[i].revents & POLLIN){
                 request.clear();
                 memset(buffer, 0, BUFFER_SIZE);
-                read(connfd, buffer, BUFFER_SIZE);
-                request.append(buffer);
+                size_t n = read(connfd, buffer, BUFFER_SIZE);
+                request += string(buffer,n);
                 if(request.length() == 0){
                     cout << "client_fd: " << fds[i].fd  << " readsize: " << request.length() << endl;
                     close(fds[i].fd);
@@ -125,8 +125,8 @@ int main(int argc, char *argv[]){
                 else{                    
                     while(request.find("\r\n\r\n") == string::npos){
                         memset(buffer, 0, BUFFER_SIZE);
-                        read(connfd, buffer, BUFFER_SIZE);
-                        request.append(buffer);
+                        size_t n = read(connfd, buffer, BUFFER_SIZE);
+                        request += string(buffer,n);
                     }
                     size_t headerEnd = request.find("\r\n\r\n");
                     string headers = request.substr(0, headerEnd + 4);
@@ -136,10 +136,10 @@ int main(int argc, char *argv[]){
                         clen_pos += content_length.length();
                         size_t clen_end = request.find("\r\n", clen_pos);
                         string clen = request.substr(clen_pos, clen_end - clen_pos);
-                        while(request.length() != headers.length() + stoi(clen)){
+                        while(request.length() < headers.length() + stoi(clen)){
                             memset(buffer, 0, BUFFER_SIZE);
-                            read(connfd, buffer, BUFFER_SIZE);
-                            request.append(buffer);
+                            size_t n = read(connfd, buffer, BUFFER_SIZE);
+                            request += string(buffer,n);
                         }
                     }
                     cout << "client_fd: " << fds[i].fd  << " readsize: " << request.length() << endl;
@@ -269,8 +269,8 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             send_405_get(connfd);
         else{
             string filepath = "web/files/" + route.substr(10);
-            ifstream file(filepath);
-            if(file.good())
+            FILE *file = fopen(filepath.c_str(), "r");
+            if(file != NULL)
                 send_File(connfd, file);
             else
                 send_404(connfd);
@@ -400,10 +400,11 @@ void send_FileUploaded(int connfd, string headers, string body){
     return;
 }
 
-void send_File(int connfd, ifstream &filename){
-    ostringstream content_stream;
-    content_stream << filename.rdbuf();
-    string content = content_stream.str();
+void send_File(int connfd, FILE *file){
+    memset(buffer, 0, BUFFER_SIZE);
+    size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
+    fclose(file);
+    string content(buffer, bytes_read);
     const char *response_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
@@ -411,9 +412,10 @@ void send_File(int connfd, ifstream &filename){
         "Content-Length: %zu\r\n"
         "\r\n";
     memset(buffer, 0, BUFFER_SIZE);
-    snprintf(buffer, BUFFER_SIZE, response_header, content.length());
-    strcat(buffer, content.c_str());
-    if(send(connfd, buffer, strlen(buffer), 0) < 0){
+    snprintf(buffer, BUFFER_SIZE, response_header, bytes_read);
+    string header(buffer);
+    string response = header + content;
+    if(send(connfd, response.c_str(), header.length() + bytes_read, 0) < 0){
         ERR_EXIT("send()");
     }
     return;
