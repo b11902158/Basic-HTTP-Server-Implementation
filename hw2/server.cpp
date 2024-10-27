@@ -118,17 +118,15 @@ int main(int argc, char *argv[]){
         for(int i = 1; i <= MAX_CONN; i++){
             if(fds[i].revents & POLLIN){
                 request.clear();
-                memset(buffer, 0, BUFFER_SIZE);
                 size_t n = read(connfd, buffer, BUFFER_SIZE);
                 request += string(buffer,n);
-                if(request.length() == 0){
+                if(n == 0){
                     cout << "client_fd: " << fds[i].fd  << " readsize: " << request.length() << endl;
                     close(fds[i].fd);
                     fds[i].fd = -1;
                 }
-                else{                    
+                else{
                     while(request.find("\r\n\r\n") == string::npos){
-                        memset(buffer, 0, BUFFER_SIZE);
                         size_t n = read(connfd, buffer, BUFFER_SIZE);
                         request += string(buffer,n);
                     }
@@ -141,7 +139,6 @@ int main(int argc, char *argv[]){
                         size_t clen_end = request.find("\r\n", clen_pos);
                         string clen = request.substr(clen_pos, clen_end - clen_pos);
                         while(request.length() < headers.length() + stoi(clen)){
-                            memset(buffer, 0, BUFFER_SIZE);
                             size_t n = read(connfd, buffer, BUFFER_SIZE);
                             request += string(buffer,n);
                         }
@@ -215,7 +212,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
     string route = headers.substr(method_len+1, endPos - method_len - 1);
     if(route == "/"){
         if(method == "GET"){
-            FILE *file = fopen("web/index.html", "r");
+            FILE *file = fopen("web/index.html", "rb");
             send_html(connfd, file);
         }
         else
@@ -228,7 +225,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             if(isAuthenticated == false)
                 send_401(connfd);
             else{
-                FILE *file = fopen("web/uploadf.html", "r");
+                FILE *file = fopen("web/uploadf.html", "rb");
                 send_html(connfd, file);
             }
         }
@@ -240,7 +237,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             if(isAuthenticated == false)
                 send_401(connfd);
             else{
-                FILE *file = fopen("web/uploadv.html", "r");
+                FILE *file = fopen("web/uploadv.html", "rb");
                 send_html(connfd, file);
             }
         }
@@ -285,7 +282,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             send_405_get(connfd);
         else{
             string filepath = "web/files/" + route.substr(10);
-            FILE *file = fopen(filepath.c_str(), "r");
+            FILE *file = fopen(filepath.c_str(), "rb");
             if(file != NULL)
                 send_File(connfd, file);
             else
@@ -308,7 +305,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             send_405_get(connfd);
         else{
             string filepath = "web/videos/" + route.substr(11);
-            FILE *file = fopen(filepath.c_str(), "r");
+            FILE *file = fopen(filepath.c_str(), "rb");
             if(file != NULL)
                 send_Video(connfd, file, filepath);
             else
@@ -322,34 +319,27 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
 }
 
 void send_html(int connfd, FILE *file){
-    char file_buffer[SMALL_BUFFER_SIZE];
-    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
-    size_t bytes_read = fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
+    size_t n = fread(buffer, sizeof(char), BUFFER_SIZE, file);
+    string body = string(buffer,n);
     fclose(file);
-    const char *response_header =
+    string response =
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
         "Content-Type: text/html\r\n"
-        "Content-Length: %zu\r\n"
-        "\r\n";
-    char header_buffer[SMALL_BUFFER_SIZE];
-    snprintf(header_buffer, sizeof(header_buffer), response_header, bytes_read);
-    strcat(header_buffer, file_buffer);
-    if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        "Content-Length: " + to_string(n) + "\r\n"
+        "\r\n" + body;
+    if(send(connfd, response.c_str(), response.length(), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
 }
 
 void send_files_list_html(int connfd){
-    FILE *file = fopen("web/listf.rhtml", "r");
-    char file_buffer[SMALL_BUFFER_SIZE];
-    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
-    fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
+    FILE *file = fopen("web/listf.rhtml", "rb");
+    size_t n = fread(buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
-    string rhtml(file_buffer);
+    string rhtml(buffer,n);
     string tag_f = "<?FILE_LIST?>";
-    string tag_v = "<?VIDEO_LIST?>";
     size_t pos = rhtml.find(tag_f);
     vector<string> list;
     DIR *dir = opendir("web/files");
@@ -363,16 +353,14 @@ void send_files_list_html(int connfd){
     for(const string &filename : list)
         list_html += "<tr><td><a href=\"/api/file/" + filename + "\">" + filename + "</a></td></tr>\n";
     rhtml.replace(pos, tag_f.length(), list_html);
-    const char *response_header =
+    string response =
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
         "Content-Type: text/html\r\n"
-        "Content-Length: %zu\r\n"
-        "\r\n";
-    char header_buffer[SMALL_BUFFER_SIZE];
-    snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
-    strcat(header_buffer, rhtml.c_str());
-    if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        "Content-Length: " + to_string(rhtml.length()) + "\r\n"
+        "\r\n" + rhtml;
+    cout << response.c_str();
+    if(send(connfd, response.c_str(), response.length(), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
@@ -380,12 +368,10 @@ void send_files_list_html(int connfd){
 
 void send_videos_list_html(int connfd){
     FILE *file;
-    file = fopen("web/listv.rhtml", "r");
-    char file_buffer[SMALL_BUFFER_SIZE];
-    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
-    fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
+    file = fopen("web/listv.rhtml", "rb");
+    size_t n = fread(buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
-    string rhtml(file_buffer);
+    string rhtml(buffer,n);
     string tag_v = "<?VIDEO_LIST?>";
     size_t pos = rhtml.find(tag_v);
     vector<string> list;
@@ -400,16 +386,13 @@ void send_videos_list_html(int connfd){
     for(const string &filename : list)
         list_html += "<tr><td><a href=\"/video/" + filename + "\">" + filename + "</a></td></tr>\n";
     rhtml.replace(pos, tag_v.length(), list_html);
-    const char *response_header =
+    string response =
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
         "Content-Type: text/html\r\n"
-        "Content-Length: %zu\r\n"
-        "\r\n";
-    char header_buffer[SMALL_BUFFER_SIZE];
-    snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
-    strcat(header_buffer, rhtml.c_str());
-    if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        "Content-Length: " + to_string(rhtml.length()) + "\r\n"
+        "\r\n" + rhtml;
+    if(send(connfd, response.c_str(), response.length(), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
@@ -419,7 +402,7 @@ void play_video(int connfd, string dirpath){
     string videoname = dirpath.substr(11);
     string mpd = "\"/api/video/" + videoname + "/dash.mpd\"";
     FILE *file;
-    file = fopen("web/player.rhtml", "r");
+    file = fopen("web/player.rhtml", "rb");
     char file_buffer[SMALL_BUFFER_SIZE];
     memset(file_buffer, 0, SMALL_BUFFER_SIZE);
     fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
@@ -579,6 +562,8 @@ void send_Video(int connfd, FILE *file, string filepath){
         contentType = "audio/mp4";
     else if(extension == ".mpd")
         contentType = "application/dash+xml";
+    else
+        contentType = "text/plain";
     string header = 
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
@@ -586,7 +571,6 @@ void send_Video(int connfd, FILE *file, string filepath){
         "Content-Length: " + to_string(bytes_read) + "\r\n"
         "\r\n";
     string response = header + content;
-    cout << header.length()+bytes_read << endl;
     if(send(connfd, response.c_str(), header.length() + bytes_read, 0) < 0){
         ERR_EXIT("send()");
     }
