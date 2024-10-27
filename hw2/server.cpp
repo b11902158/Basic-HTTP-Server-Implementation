@@ -58,7 +58,7 @@ char buffer[BUFFER_SIZE];
 
 int main(int argc, char *argv[]){
     if(argc != 2){
-        fprintf(stderr, "Usage: ./ server [port]\r\n");
+        fprintf(stderr, "Usage: ./ server [port]\n");
         return -1;
     }
 
@@ -359,7 +359,6 @@ void send_files_list_html(int connfd){
         "Content-Type: text/html\r\n"
         "Content-Length: " + to_string(rhtml.length()) + "\r\n"
         "\r\n" + rhtml;
-    cout << response.c_str();
     if(send(connfd, response.c_str(), response.length(), 0) < 0){
         ERR_EXIT("send()");
     }

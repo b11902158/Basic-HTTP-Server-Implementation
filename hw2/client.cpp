@@ -6,10 +6,11 @@
 #include<sys/ioctl.h>
 #include<net/if.h>
 #include<unistd.h>
+#include <netdb.h>
 #include <iostream>
 using namespace std;
 
-#define BUFF_SIZE 1024
+#define BUFFER_SIZE 210000000
 #define PORT 9999
 #define ERR_EXIT(a){ perror(a); exit(1); }
 
@@ -21,49 +22,74 @@ static char encoding_table[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
                                 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
                                 'w', 'x', 'y', 'z', '0', '1', '2', '3',
                                 '4', '5', '6', '7', '8', '9', '+', '/'};
-static char *decoding_table = NULL;
 static int mod_table[] = {0, 2, 1};
 char *base64_encode(const unsigned char *data, size_t input_length, size_t *output_length);
-unsigned char *base64_decode(const char *data, size_t input_length, size_t *output_length);
-void build_decoding_table();
-void base64_cleanup();
+
+char buffer[BUFFER_SIZE];
 
 int main(int argc , char *argv[]){
     if(argc != 3 && argc != 4){
-        fprintf(stderr, "Usage: ./ client [host] [port] [username:password]");
+        fprintf(stderr, "Usage: ./client [host] [port] [username:password]\n");
         return -1;
     }
-
+    if(argc == 3){
+        fprintf(stderr, "Invalid user or wrong password.\n");
+        return -1;
+    }
     int sockfd;
     struct sockaddr_in addr;
-    char buffer[BUFF_SIZE] = {};
-
-    // Get socket file descriptor
+    int port = atoi(argv[2]);
+    hostent *host = gethostbyname(argv[1]);
+    char ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, host->h_addr, ip, sizeof(ip));
     if((sockfd = socket(AF_INET, SOCK_STREAM, 0)) < 0){
         ERR_EXIT("socket()");
     }
-
-    // Set server address
     bzero(&addr,sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-    addr.sin_port = htons(PORT);
-
-    // Connect to the server
+    addr.sin_addr.s_addr = inet_addr(ip);
+    addr.sin_port = htons(port);
     if(connect(sockfd, (struct sockaddr*)&addr, sizeof(addr)) < 0){
         ERR_EXIT("connect()");
     }
-   
-    // Receive message from server
-    ssize_t n;
-    if((n = read(sockfd, buffer, sizeof(buffer))) < 0){
+    size_t output_length;
+    char *encode = base64_encode((unsigned char*)argv[3], strlen(argv[3]), &output_length);
+    string user_and_passwd(encode, output_length);
+    string autho_request = 
+        "GET /upload/file HTTP/1.1\r\n"
+        "Host: " + string(argv[1]) + ":" + string(argv[2]) + "\r\n"
+        "User-Agent: CN2024Client/1.0\r\n"
+        "Connection: keep-alive\r\n"
+        "Authorization: Basic " + user_and_passwd + "\r\n"
+        "\r\n";
+    if(send(sockfd, autho_request.c_str(), autho_request.length(), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    if((read(sockfd, buffer, BUFFER_SIZE)) < 0){
         ERR_EXIT("read()");
     }
-
-    printf("%s\n", buffer);
-
+    string autho_response(buffer);
+    size_t end_of_line = autho_response.find("\r\n");
+    string status = autho_response.substr(0, end_of_line);
+    if (autho_response.find("401") != string::npos){
+        fprintf(stderr, "Invalid user or wrong password.\n");
+        close(sockfd);
+        return -1;
+    }
+    string request = 
+        "GET / HTTP/1.1\r\n"
+        "Host: " + string(argv[1]) + ":" + string(argv[2]) + "\r\n"
+        "User-Agent: CN2024Client/1.0\r\n"
+        "Connection: keep-alive\r\n"
+        "Authorization: Basic " + user_and_passwd + "\r\n"
+        "\r\n";
+    if(send(sockfd, request.c_str(), request.length(), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    read(sockfd, buffer, BUFFER_SIZE);
+    string response(buffer);
+    cout << response;
     close(sockfd);
-
     return 0;
 }
 
@@ -73,7 +99,7 @@ char *base64_encode(const unsigned char *data,
     *output_length = 4 * ((input_length + 2) / 3);
     char *encoded_data = (char *)malloc(*output_length);
     if (encoded_data == NULL) return NULL;
-    for (int i = 0, j = 0; i < input_length;) {
+    for (size_t i = 0, j = 0; i < input_length;) {
         uint32_t octet_a = i < input_length ? (unsigned char)data[i++] : 0;
         uint32_t octet_b = i < input_length ? (unsigned char)data[i++] : 0;
         uint32_t octet_c = i < input_length ? (unsigned char)data[i++] : 0;
@@ -86,37 +112,4 @@ char *base64_encode(const unsigned char *data,
     for (int i = 0; i < mod_table[input_length % 3]; i++)
         encoded_data[*output_length - 1 - i] = '=';
     return encoded_data;
-}
-unsigned char *base64_decode(const char *data,
-                             size_t input_length,
-                             size_t *output_length) {
-    if (decoding_table == NULL) build_decoding_table();
-    if (input_length % 4 != 0) return NULL;
-    *output_length = input_length / 4 * 3;
-    if (data[input_length - 1] == '=') (*output_length)--;
-    if (data[input_length - 2] == '=') (*output_length)--;
-    unsigned char *decoded_data = (unsigned char *)malloc(*output_length);
-    if (decoded_data == NULL) return NULL;
-    for (int i = 0, j = 0; i < input_length;) {
-        uint32_t sextet_a = data[i] == '=' ? 0 & i++ : decoding_table[data[i++]];
-        uint32_t sextet_b = data[i] == '=' ? 0 & i++ : decoding_table[data[i++]];
-        uint32_t sextet_c = data[i] == '=' ? 0 & i++ : decoding_table[data[i++]];
-        uint32_t sextet_d = data[i] == '=' ? 0 & i++ : decoding_table[data[i++]];
-        uint32_t triple = (sextet_a << 3 * 6)
-        + (sextet_b << 2 * 6)
-        + (sextet_c << 1 * 6)
-        + (sextet_d << 0 * 6);
-        if (j < *output_length) decoded_data[j++] = (triple >> 2 * 8) & 0xFF;
-        if (j < *output_length) decoded_data[j++] = (triple >> 1 * 8) & 0xFF;
-        if (j < *output_length) decoded_data[j++] = (triple >> 0 * 8) & 0xFF;
-    }
-    return decoded_data;
-}
-void build_decoding_table() {
-    decoding_table = (char *)malloc(256);
-    for (int i = 0; i < 64; i++)
-        decoding_table[(unsigned char) encoding_table[i]] = i;
-}
-void base64_cleanup() {
-    free(decoding_table);
 }
