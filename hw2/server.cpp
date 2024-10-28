@@ -97,6 +97,7 @@ int main(int argc, char *argv[]){
         fds[i].fd = -1;
     }
     int activity;
+    string request;
     while(1){
         activity = poll(fds, MAX_CONN + 1, -1);
         if(activity < 0){
@@ -116,15 +117,32 @@ int main(int argc, char *argv[]){
         }
         for(int i = 1; i <= MAX_CONN; i++){
             if(fds[i].revents & POLLIN){
-                memset(buffer, 0, BUFFER_SIZE);
-                size_t readsize = read(fds[i].fd, buffer, BUFFER_SIZE);
-                cout << "client_fd: " << fds[i].fd  << " readsize: " << readsize << endl;
-                if(readsize == 0){
+                request.clear();
+                size_t n = read(fds[i].fd, buffer, BUFFER_SIZE);
+                request += string(buffer,n);
+                //cout << "client_fd: " << fds[i].fd  << " readsize: " << readsize << endl;
+                if(n == 0){
                     close(fds[i].fd);
                     fds[i].fd = -1;
                 }
                 else{
-                    string request(buffer);
+                    while(request.find("\r\n\r\n") == string::npos){
+                        n = read(fds[i].fd, buffer, BUFFER_SIZE);
+                        request += string(buffer,n);
+                    }
+                    size_t headerEnd = request.find("\r\n\r\n");
+                    string headers = request.substr(0, headerEnd + 4);
+                    string content_length = "Content-Length: ";
+                    size_t clen_pos = request.find(content_length);
+                    if(clen_pos != string::npos){
+                        clen_pos += content_length.length();
+                        size_t clen_end = request.find("\r\n", clen_pos);
+                        string clen = request.substr(clen_pos, clen_end - clen_pos);
+                        while(request.length() < headers.length() + stoi(clen)){
+                            n = read(fds[i].fd, buffer, BUFFER_SIZE);
+                            request += string(buffer,n);
+                        }
+                    }
                     bool isclosed = handle_request(fds[i].fd, request);
                     if(isclosed){
                         close(fds[i].fd);
