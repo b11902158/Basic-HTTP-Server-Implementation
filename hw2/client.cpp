@@ -6,8 +6,13 @@
 #include<sys/ioctl.h>
 #include<net/if.h>
 #include<unistd.h>
+#include <stdbool.h>
 #include <netdb.h>
+#include <sys/stat.h>
 #include <iostream>
+#include <sstream>
+#include <iomanip>
+#include <random>
 using namespace std;
 
 #define BUFFER_SIZE 210000000
@@ -24,10 +29,16 @@ static char encoding_table[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
                                 '4', '5', '6', '7', '8', '9', '+', '/'};
 static int mod_table[] = {0, 2, 1};
 char *base64_encode(const unsigned char *data, size_t input_length, size_t *output_length);
-
+string generate_boundary(string content);
+string url_Encode(string url);
+bool send_file(int sockfd, string filename, string myhost, string user_and_passwd, bool isvideo);
+bool get_file(int sockfd, string filename, string myhost, string user_and_passwd);
 char buffer[BUFFER_SIZE];
 
 int main(int argc , char *argv[]){
+    struct stat info;
+    if(stat("files", &info) == -1)
+        mkdir("files", 0755);
     if(argc != 3 && argc != 4){
         fprintf(stderr, "Usage: ./client [host] [port] [username:password]\n");
         return -1;
@@ -55,9 +66,10 @@ int main(int argc , char *argv[]){
     size_t output_length;
     char *encode = base64_encode((unsigned char*)argv[3], strlen(argv[3]), &output_length);
     string user_and_passwd(encode, output_length);
+    string myhost = string(argv[1]) + ":" + string(argv[2]);
     string autho_request = 
         "GET /upload/file HTTP/1.1\r\n"
-        "Host: " + string(argv[1]) + ":" + string(argv[2]) + "\r\n"
+        "Host: " + myhost + "\r\n"
         "User-Agent: CN2024Client/1.0\r\n"
         "Connection: keep-alive\r\n"
         "Authorization: Basic " + user_and_passwd + "\r\n"
@@ -71,14 +83,136 @@ int main(int argc , char *argv[]){
     string autho_response(buffer);
     size_t end_of_line = autho_response.find("\r\n");
     string status = autho_response.substr(0, end_of_line);
-    if (autho_response.find("401") != string::npos){
+    if(autho_response.find("401") != string::npos){
         fprintf(stderr, "Invalid user or wrong password.\n");
         close(sockfd);
         return -1;
     }
+    string input;
+    string command;
+    string filename;
+    while(1){
+        cout << "> ";
+        getline(cin, input);
+        size_t spacePos = input.find(' ');
+        if(spacePos != string::npos){
+            command = input.substr(0, spacePos);
+            filename = input.substr(spacePos + 1);
+        }
+        else{
+            command = input;
+            filename = "";
+        }
+        if(command == "put"){
+            if(filename.empty())
+                cerr << "Usage: put [file]" << endl;
+            else{
+                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, false);
+                if(is_succeed)
+                    cout << "Command succeeded." << endl;
+                else
+                    cerr << "Command failed." << endl;
+            }
+        }
+        else if(command == "putv"){
+            if(filename.empty())
+                cerr << "Usage: putv [file]" << endl;
+            else{
+                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, true);
+                if(is_succeed)
+                    cout << "Command succeeded." << endl;
+                else
+                    cerr << "Command failed." << endl;
+            }
+        }
+        else if(command == "get"){
+            if(filename.empty())
+                cerr << "Usage: get [file]" << endl;
+            else{
+                bool is_succeed = get_file(sockfd, filename, myhost, user_and_passwd);
+                if(is_succeed)
+                    cout << "Command succeeded." << endl;
+                else
+                    cerr << "Command failed." << endl;
+            }
+        }
+        else if(command == "quit"){
+            close(sockfd);
+            cout << "Bye." << endl;
+            return 0;
+        }
+        else{
+            cerr << "Command Not Found." << endl;
+        }
+    }
+    close(sockfd);
+    return 0;
+}
+
+bool send_file(int sockfd, string filename, string myhost, string user_and_passwd, bool isvideo){
+    string filepath = "files/" + filename;
+    FILE *file = fopen(filepath.c_str(), "rb");
+    if(file == NULL)
+        return false;
+    memset(buffer, 0, BUFFER_SIZE);
+    size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
+    fclose(file);
+    string content(buffer, bytes_read);
+    string boundary = generate_boundary(content);
+    string extension = filepath.substr(filepath.find_last_of("."));
+    string contentType; 
+    if(extension == ".html" || extension == ".rhtml")
+        contentType = "text/html";
+    else if(extension == ".mp4" || extension == ".m4v")
+        contentType = "video/mp4";
+    else if(extension == ".m4s")
+        contentType = "video/iso.segment";
+    else if(extension == ".m4a")
+        contentType = "audio/mp4";
+    else if(extension == ".mpd")
+        contentType = "application/dash+xml";
+    else
+        contentType = "text/plain";
+    string api;
+    if(isvideo)
+        api = "/api/video";
+    else
+        api = "/api/file";
+    string body =
+        "--" + boundary + "\r\n"
+        "Content-Disposition: form-data; name=\"upfile\"; filename=\""+ filename +"\"\r\n"
+        "Content-Type: " + contentType + "\r\n"
+        "\r\n" + content + "\r\n"
+        "--" + boundary + "--\r\n\r\n";
     string request = 
-        "GET / HTTP/1.1\r\n"
-        "Host: " + string(argv[1]) + ":" + string(argv[2]) + "\r\n"
+        "POST " + api + " HTTP/1.1\r\n"
+        "Host: " + myhost + "\r\n"
+        "User-Agent: CN2024Client/1.0\r\n"
+        "Connection: keep-alive\r\n"
+        "Authorization: Basic " + user_and_passwd + "\r\n"
+        "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n"
+        "Content-Length: " + to_string(body.length()) + "\r\n"
+        "\r\n" + body;
+    if(send(sockfd, request.c_str(), request.length(), 0) < 0){
+        ERR_EXIT("send()");
+    }
+    size_t n = read(sockfd, buffer, BUFFER_SIZE);
+    string response(buffer,n);
+    size_t end_of_line = response.find("\r\n");
+    string status = response.substr(0, end_of_line);
+    if(response.find("200") != string::npos)
+        return true;
+    else
+        return false;
+    
+}
+
+bool get_file(int sockfd, string filename, string myhost, string user_and_passwd){
+    string filename_encoded = url_Encode(filename);
+    string api = "/api/file/" + filename_encoded;
+    string request = 
+        "GET " + api + " HTTP/1.1\r\n"
+        "Host: " + myhost + "\r\n"
         "User-Agent: CN2024Client/1.0\r\n"
         "Connection: keep-alive\r\n"
         "Authorization: Basic " + user_and_passwd + "\r\n"
@@ -86,11 +220,69 @@ int main(int argc , char *argv[]){
     if(send(sockfd, request.c_str(), request.length(), 0) < 0){
         ERR_EXIT("send()");
     }
-    read(sockfd, buffer, BUFFER_SIZE);
-    string response(buffer);
-    cout << response;
-    close(sockfd);
-    return 0;
+    string response = "";
+    size_t n = read(sockfd, buffer, BUFFER_SIZE);
+    response += string(buffer,n);
+    while(response.find("\r\n\r\n") == string::npos){
+        n = read(sockfd, buffer, BUFFER_SIZE);
+        response += string(buffer,n);
+    }
+    size_t headerEnd = response.find("\r\n\r\n");
+    string headers = response.substr(0, headerEnd + 4);
+    string content_length = "Content-Length: ";
+    size_t clen_pos = response.find(content_length);
+    if(clen_pos != string::npos){
+        clen_pos += content_length.length();
+        size_t clen_end = response.find("\r\n", clen_pos);
+        string clen = response.substr(clen_pos, clen_end - clen_pos);
+        while(response.length() < headers.length() + stoi(clen)){
+            n = read(sockfd, buffer, BUFFER_SIZE);
+            response += string(buffer,n);
+        }
+    }
+    size_t end_of_line = response.find("\r\n");
+    string status = response.substr(0, end_of_line);
+    string filepath = "files/" + filename;
+    if(response.find("200") != string::npos){
+        FILE *file = fopen(filepath.c_str(), "wb");
+        string content = response.substr(headerEnd + 4);
+        fwrite(content.c_str(), sizeof(char), content.length(), file);
+        fclose(file);
+        return true;
+    }
+    else
+        return false;
+}
+
+string generate_boundary(string content){
+    string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    random_device rd;
+    mt19937 generator(rd());
+    uniform_int_distribution<size_t> distribution(0, chars.size() - 1);
+    string boundary = "----Boundary";
+    for (size_t i = 0; i < 20; i++) {
+        boundary += chars[distribution(generator)];
+    }
+    while(content.find(boundary) != string::npos){
+        boundary = "----Boundary";
+        for (size_t i = 0; i < 20; i++) {
+            boundary += chars[distribution(generator)];
+        }
+    }
+    return boundary;
+}
+
+string url_Encode(string url){
+    ostringstream encoded;
+    for (const char c : url){
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~' || c == '/')
+            encoded << c;
+        else
+            encoded << '%' << setw(2) << setfill('0') << hex << uppercase << int((unsigned char)c);
+    }
+    return encoded.str();
 }
 
 char *base64_encode(const unsigned char *data,

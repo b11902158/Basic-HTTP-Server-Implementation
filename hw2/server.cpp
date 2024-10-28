@@ -426,8 +426,7 @@ void play_video(int connfd, string dirpath){
 void send_FileUploaded(int connfd, string headers, string body){
     size_t boundary_pos = headers.find("boundary=");
     boundary_pos += 9;
-    size_t boundary_end = headers.find("\n", boundary_pos);
-    boundary_end++;
+    size_t boundary_end = headers.find("\r\n", boundary_pos);
     string boundary = headers.substr(boundary_pos, boundary_end - boundary_pos);
     boundary = "--" + boundary;
     size_t pos = 0;
@@ -469,8 +468,7 @@ void send_VideoUploaded(int connfd, string headers, string body){
     string filename;
     size_t boundary_pos = headers.find("boundary=");
     boundary_pos += 9;
-    size_t boundary_end = headers.find("\n", boundary_pos);
-    boundary_end++;
+    size_t boundary_end = headers.find("\r\n", boundary_pos);
     string boundary = headers.substr(boundary_pos, boundary_end - boundary_pos);
     boundary = "--" + boundary;
     size_t pos = 0;
