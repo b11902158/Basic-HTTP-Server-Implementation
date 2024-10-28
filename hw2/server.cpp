@@ -527,7 +527,9 @@ void send_File(int connfd, FILE *file, string filepath){
     string content(buffer, bytes_read);
     string extension = filepath.substr(filepath.find_last_of("."));
     string contentType; 
-    if(extension == ".mp4" || extension == ".m4v")
+    if(extension == ".html" || extension == ".rhtml")
+        contentType = "text/html";
+    else if(extension == ".mp4" || extension == ".m4v")
         contentType = "video/mp4";
     else if(extension == ".m4s")
         contentType = "video/iso.segment";
