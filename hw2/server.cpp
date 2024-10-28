@@ -15,10 +15,10 @@
 #include <vector>
 #include <string>
 #include <cstring>
-#include <map>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <iomanip>
 #include <filesystem>
 using namespace std;
 
@@ -52,6 +52,8 @@ void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
 void send_405_post(int client_fd);
+string url_Encode(string url);
+void url_Decode(string& url);
 char buffer[BUFFER_SIZE];
 
 int main(int argc, char *argv[]){
@@ -206,6 +208,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
     string method = headers.substr(0, method_len);
     size_t endPos = headers.find(" ", method_len+1);
     string route = headers.substr(method_len+1, endPos - method_len - 1);
+    url_Decode(route);
     if(route == "/"){
         if(method == "GET"){
             FILE *file = fopen("web/index.html", "rb");
@@ -309,7 +312,6 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
         }
     }
     else{
-        //cout << "wrong route: \"" << route << "\"" << endl;
         send_404(connfd);
     }
 }
@@ -346,8 +348,10 @@ void send_files_list_html(int connfd){
     }
     closedir(dir);
     string list_html;
-    for(const string &filename : list)
-        list_html += "<tr><td><a href=\"/api/file/" + filename + "\">" + filename + "</a></td></tr>\n";
+    for(string &filename : list){
+        string file_encoded = url_Encode(filename);
+        list_html += "<tr><td><a href=\"/api/file/" + file_encoded + "\">" + filename + "</a></td></tr>\n";
+    }
     rhtml.replace(pos, tag_f.length(), list_html);
     string response =
         "HTTP/1.1 200 OK\r\n"
@@ -377,8 +381,10 @@ void send_videos_list_html(int connfd){
     }
     closedir(dir);
     string list_html;
-    for(const string &filename : list)
-        list_html += "<tr><td><a href=\"/video/" + filename + "\">" + filename + "</a></td></tr>\n";
+    for(string &filename : list){
+        string file_encoded = url_Encode(filename);
+        list_html += "<tr><td><a href=\"/video/" + file_encoded + "\">" + filename + "</a></td></tr>\n";
+    }
     rhtml.replace(pos, tag_v.length(), list_html);
     string response =
         "HTTP/1.1 200 OK\r\n"
@@ -597,6 +603,35 @@ void send_405_post(int client_fd){
         ERR_EXIT("send()");
     }
     return;
+}
+
+string url_Encode(string url){
+    ostringstream encoded;
+    for (const char c : url){
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~' || c == '/')
+            encoded << c;
+        else
+            encoded << '%' << setw(2) << setfill('0') << hex << uppercase << int((unsigned char)c);
+    }
+    return encoded.str();
+}
+
+void url_Decode(string& url){
+    ostringstream decoded;
+    for (size_t i = 0; i < url.length(); i++){
+        if (url[i] == '%' && i + 2 < url.length()){
+            istringstream hexStream(url.substr(i + 1, 2));
+            int hexValue;
+            hexStream >> hex >> hexValue;
+            decoded << static_cast<char>(hexValue);
+            i += 2;
+        }
+        else
+            decoded << url[i];
+    }
+    url = decoded.str();
 }
 
 unsigned char *base64_decode(const char *data_original, size_t input_length, size_t *output_length){
