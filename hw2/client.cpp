@@ -31,7 +31,7 @@ static int mod_table[] = {0, 2, 1};
 char *base64_encode(const unsigned char *data, size_t input_length, size_t *output_length);
 string generate_boundary(string content);
 string url_Encode(string url);
-bool send_file(int sockfd, string filename, string myhost, string user_and_passwd, bool isvideo);
+bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo);
 bool get_file(int sockfd, string filename, string myhost, string user_and_passwd);
 char buffer[BUFFER_SIZE];
 
@@ -149,14 +149,14 @@ int main(int argc , char *argv[]){
     return 0;
 }
 
-bool send_file(int sockfd, string filename, string myhost, string user_and_passwd, bool isvideo){
-    string filepath = "files/" + filename;
+bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo){
     FILE *file = fopen(filepath.c_str(), "rb");
     if(file == NULL)
         return false;
     memset(buffer, 0, BUFFER_SIZE);
     size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
+    string filename = filepath.substr(filepath.find_last_of("/")+1);
     string content(buffer, bytes_read);
     string boundary = generate_boundary(content);
     string extension = filepath.substr(filepath.find_last_of("."));
