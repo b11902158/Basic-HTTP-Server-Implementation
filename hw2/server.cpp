@@ -25,7 +25,6 @@ using namespace std;
 #define ERR_EXIT(a){ perror(a); exit(1); }
 #define MAX_CONN 500
 #define BUFFER_SIZE 210000000
-#define SMALL_BUFFER_SIZE 4096
 
 static char encoding_table[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
                                 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
@@ -48,8 +47,7 @@ void send_videos_list_html(int connfd);
 void send_FileUploaded(int connfd, string headers, string body);
 void send_VideoUploaded(int connfd, string headers, string body);
 void play_video(int connfd, string dirpath);
-void send_File(int connfd, FILE *file);
-void send_Video(int connfd, FILE *file, string filepath);
+void send_File(int connfd, FILE *file, string filepath);
 void send_401(int client_fd);
 void send_404(int client_fd);
 void send_405_get(int client_fd);
@@ -120,7 +118,6 @@ int main(int argc, char *argv[]){
                 request.clear();
                 size_t n = read(fds[i].fd, buffer, BUFFER_SIZE);
                 request += string(buffer,n);
-                //cout << "client_fd: " << fds[i].fd  << " readsize: " << readsize << endl;
                 if(n == 0){
                     close(fds[i].fd);
                     fds[i].fd = -1;
@@ -283,7 +280,7 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             string filepath = "web/files/" + route.substr(10);
             FILE *file = fopen(filepath.c_str(), "rb");
             if(file != NULL)
-                send_File(connfd, file);
+                send_File(connfd, file, filepath);
             else
                 send_404(connfd);
         }
@@ -306,13 +303,13 @@ void send_something(string headers, string body, int connfd, bool isAuthenticate
             string filepath = "web/videos/" + route.substr(11);
             FILE *file = fopen(filepath.c_str(), "rb");
             if(file != NULL)
-                send_Video(connfd, file, filepath);
+                send_File(connfd, file, filepath);
             else
                 send_404(connfd);
         }
     }
     else{
-        cout << "wrong route: \"" << route << "\"" << endl;
+        //cout << "wrong route: \"" << route << "\"" << endl;
         send_404(connfd);
     }
 }
@@ -365,8 +362,7 @@ void send_files_list_html(int connfd){
 }
 
 void send_videos_list_html(int connfd){
-    FILE *file;
-    file = fopen("web/listv.rhtml", "rb");
+    FILE *file = fopen("web/listv.rhtml", "rb");
     size_t n = fread(buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
     string rhtml(buffer,n);
@@ -399,29 +395,23 @@ void send_videos_list_html(int connfd){
 void play_video(int connfd, string dirpath){
     string videoname = dirpath.substr(11);
     string mpd = "\"/api/video/" + videoname + "/dash.mpd\"";
-    FILE *file;
-    file = fopen("web/player.rhtml", "rb");
-    char file_buffer[SMALL_BUFFER_SIZE];
-    memset(file_buffer, 0, SMALL_BUFFER_SIZE);
-    fread(file_buffer, sizeof(char), SMALL_BUFFER_SIZE, file);
+    FILE *file = fopen("web/player.rhtml", "rb");
+    size_t n = fread(buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
-    string rhtml(file_buffer);
+    string rhtml(buffer, n);
     string tag_v = "<?VIDEO_NAME?>";
     string tag_m = "<?MPD_PATH?>";
     size_t pos = rhtml.find(tag_v);
     rhtml.replace(pos, tag_v.length(), videoname);
     pos = rhtml.find(tag_m);
     rhtml.replace(pos, tag_m.length(), mpd);
-    const char *response_header =
+    string response =
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
         "Content-Type: text/html\r\n"
-        "Content-Length: %zu\r\n"
-        "\r\n";
-    char header_buffer[SMALL_BUFFER_SIZE];
-    snprintf(header_buffer, sizeof(header_buffer), response_header, rhtml.length());
-    strcat(header_buffer, rhtml.c_str());
-    if(send(connfd, header_buffer, strlen(header_buffer), 0) < 0){
+        "Content-Length: " + to_string(rhtml.length()) + "\r\n"
+        "\r\n" + rhtml;
+    if(send(connfd, response.c_str(), response.length(), 0) < 0){
         ERR_EXIT("send()");
     }
     return;
@@ -524,28 +514,7 @@ void send_VideoUploaded(int connfd, string headers, string body){
     return;
 }
 
-void send_File(int connfd, FILE *file){
-    memset(buffer, 0, BUFFER_SIZE);
-    size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
-    fclose(file);
-    string content(buffer, bytes_read);
-    const char *response_header =
-        "HTTP/1.1 200 OK\r\n"
-        "Server: CN2024Server/1.0\r\n"
-        "Content-Type: text/plain\r\n"
-        "Content-Length: %zu\r\n"
-        "\r\n";
-    memset(buffer, 0, BUFFER_SIZE);
-    snprintf(buffer, BUFFER_SIZE, response_header, bytes_read);
-    string header(buffer);
-    string response = header + content;
-    if(send(connfd, response.c_str(), header.length() + bytes_read, 0) < 0){
-        ERR_EXIT("send()");
-    }
-    return;
-}
-
-void send_Video(int connfd, FILE *file, string filepath){
+void send_File(int connfd, FILE *file, string filepath){
     memset(buffer, 0, BUFFER_SIZE);
     size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
