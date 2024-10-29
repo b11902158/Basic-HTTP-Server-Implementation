@@ -31,10 +31,12 @@ static int mod_table[] = {0, 2, 1};
 char *base64_encode(const unsigned char *data, size_t input_length, size_t *output_length);
 string generate_boundary(string content);
 string url_Encode(string url);
-bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo, bool is_authorized);
-bool get_file(int sockfd, string filename, string myhost, string user_and_passwd, bool is_authorized);
+void reconnect();
+bool send_file(string filepath, string myhost, string user_and_passwd, bool isvideo, bool is_authorized);
+bool get_file(string filename, string myhost, string user_and_passwd, bool is_authorized);
 char buffer[BUFFER_SIZE];
 struct sockaddr_in addr;
+int sockfd;
 int main(int argc , char *argv[]){
     struct stat info;
     if(stat("files", &info) == -1)
@@ -43,21 +45,16 @@ int main(int argc , char *argv[]){
         fprintf(stderr, "Usage: ./client [host] [port] [username:password]\n");
         return -1;
     }
-    int sockfd;
     int port = atoi(argv[2]);
     hostent *host = gethostbyname(argv[1]);
     char ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, host->h_addr, ip, sizeof(ip));
-    if((sockfd = socket(AF_INET, SOCK_STREAM, 0)) < 0){
-        ERR_EXIT("socket()");
-    }
+    sockfd = socket(AF_INET, SOCK_STREAM, 0);
     bzero(&addr,sizeof(addr));
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = inet_addr(ip);
     addr.sin_port = htons(port);
-    if(connect(sockfd, (struct sockaddr*)&addr, sizeof(addr)) < 0){
-        ERR_EXIT("connect()");
-    }
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     string myhost = string(argv[1]) + ":" + string(argv[2]);
     string user_and_passwd;
     bool is_authorized = false;
@@ -72,14 +69,8 @@ int main(int argc , char *argv[]){
             "Connection: keep-alive\r\n"
             "Authorization: Basic " + user_and_passwd + "\r\n"
             "\r\n";
-        connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
-        if(send(sockfd, autho_request.c_str(), autho_request.length(), 0) < 0){
-            ERR_EXIT("send()");
-        }
-        connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
-        if((read(sockfd, buffer, BUFFER_SIZE)) < 0){
-            ERR_EXIT("read()");
-        }
+        send(sockfd, autho_request.c_str(), autho_request.length(), 0);
+        read(sockfd, buffer, BUFFER_SIZE);
         string autho_response(buffer);
         size_t end_of_line = autho_response.find("\r\n");
         string status = autho_response.substr(0, end_of_line);
@@ -109,7 +100,7 @@ int main(int argc , char *argv[]){
             if(filename.empty())
                 cerr << "Usage: put [file]" << endl;
             else{
-                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, false, is_authorized);
+                bool is_succeed = send_file(filename, myhost, user_and_passwd, false, is_authorized);
                 if(is_succeed)
                     cout << "Command succeeded." << endl;
                 else
@@ -120,7 +111,7 @@ int main(int argc , char *argv[]){
             if(filename.empty())
                 cerr << "Usage: putv [file]" << endl;
             else{
-                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, true, is_authorized);
+                bool is_succeed = send_file(filename, myhost, user_and_passwd, true, is_authorized);
                 if(is_succeed)
                     cout << "Command succeeded." << endl;
                 else
@@ -131,7 +122,7 @@ int main(int argc , char *argv[]){
             if(filename.empty())
                 cerr << "Usage: get [file]" << endl;
             else{
-                bool is_succeed = get_file(sockfd, filename, myhost, user_and_passwd, is_authorized);
+                bool is_succeed = get_file(filename, myhost, user_and_passwd, is_authorized);
                 if(is_succeed)
                     cout << "Command succeeded." << endl;
                 else
@@ -151,7 +142,7 @@ int main(int argc , char *argv[]){
     return 0;
 }
 
-bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo, bool is_authorized){
+bool send_file(string filepath, string myhost, string user_and_passwd, bool isvideo, bool is_authorized){
     FILE *file = fopen(filepath.c_str(), "rb");
     if(file == NULL)
         return false;
@@ -204,11 +195,8 @@ bool send_file(int sockfd, string filepath, string myhost, string user_and_passw
         "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n"
         "Content-Length: " + to_string(body.length()) + "\r\n"
         "\r\n" + body;
-    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
-    if(send(sockfd, request.c_str(), request.length(), 0) < 0){
-        ERR_EXIT("send()");
-    }
-    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
+    reconnect();
+    send(sockfd, request.c_str(), request.length(), 0);
     size_t n = read(sockfd, buffer, BUFFER_SIZE);
     string response(buffer,n);
     size_t end_of_line = response.find("\r\n");
@@ -220,7 +208,7 @@ bool send_file(int sockfd, string filepath, string myhost, string user_and_passw
     
 }
 
-bool get_file(int sockfd, string filename, string myhost, string user_and_passwd, bool is_authorized){
+bool get_file(string filename, string myhost, string user_and_passwd, bool is_authorized){
     string filename_encoded = url_Encode(filename);
     string api = "/api/file/" + filename_encoded;
     string request = 
@@ -232,16 +220,12 @@ bool get_file(int sockfd, string filename, string myhost, string user_and_passwd
         request += 
         "Authorization: Basic " + user_and_passwd + "\r\n";
     request += "\r\n";
-    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
-    if(send(sockfd, request.c_str(), request.length(), 0) < 0){
-        ERR_EXIT("send()");
-    }
+    reconnect();
+    send(sockfd, request.c_str(), request.length(), 0);
     string response = "";
-    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     size_t n = read(sockfd, buffer, BUFFER_SIZE);
     response += string(buffer,n);
     while(response.find("\r\n\r\n") == string::npos){
-        connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
         n = read(sockfd, buffer, BUFFER_SIZE);
         response += string(buffer,n);
     }
@@ -254,7 +238,6 @@ bool get_file(int sockfd, string filename, string myhost, string user_and_passwd
         size_t clen_end = response.find("\r\n", clen_pos);
         string clen = response.substr(clen_pos, clen_end - clen_pos);
         while(response.length() < headers.length() + stoi(clen)){
-            connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
             n = read(sockfd, buffer, BUFFER_SIZE);
             response += string(buffer,n);
         }
@@ -271,6 +254,12 @@ bool get_file(int sockfd, string filename, string myhost, string user_and_passwd
     }
     else
         return false;
+}
+
+void reconnect(){
+    close(sockfd);
+    sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
 }
 
 string generate_boundary(string content){
