@@ -76,6 +76,7 @@ int main(int argc , char *argv[]){
     if(send(sockfd, autho_request.c_str(), autho_request.length(), 0) < 0){
         ERR_EXIT("send()");
     }
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     if((read(sockfd, buffer, BUFFER_SIZE)) < 0){
         ERR_EXIT("read()");
     }
@@ -202,6 +203,7 @@ bool send_file(int sockfd, string filepath, string myhost, string user_and_passw
     if(send(sockfd, request.c_str(), request.length(), 0) < 0){
         ERR_EXIT("send()");
     }
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     size_t n = read(sockfd, buffer, BUFFER_SIZE);
     string response(buffer,n);
     size_t end_of_line = response.find("\r\n");
@@ -228,6 +230,7 @@ bool get_file(int sockfd, string filename, string myhost, string user_and_passwd
         ERR_EXIT("send()");
     }
     string response = "";
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     size_t n = read(sockfd, buffer, BUFFER_SIZE);
     response += string(buffer,n);
     while(response.find("\r\n\r\n") == string::npos){
