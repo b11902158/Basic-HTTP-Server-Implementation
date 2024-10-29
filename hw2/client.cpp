@@ -34,7 +34,7 @@ string url_Encode(string url);
 bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo);
 bool get_file(int sockfd, string filename, string myhost, string user_and_passwd);
 char buffer[BUFFER_SIZE];
-
+struct sockaddr_in addr;
 int main(int argc , char *argv[]){
     struct stat info;
     if(stat("files", &info) == -1)
@@ -48,7 +48,6 @@ int main(int argc , char *argv[]){
         return -1;
     }
     int sockfd;
-    struct sockaddr_in addr;
     int port = atoi(argv[2]);
     hostent *host = gethostbyname(argv[1]);
     char ip[INET_ADDRSTRLEN];
@@ -193,6 +192,7 @@ bool send_file(int sockfd, string filepath, string myhost, string user_and_passw
         "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n"
         "Content-Length: " + to_string(body.length()) + "\r\n"
         "\r\n" + body;
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     if(send(sockfd, request.c_str(), request.length(), 0) < 0){
         ERR_EXIT("send()");
     }
@@ -217,6 +217,7 @@ bool get_file(int sockfd, string filename, string myhost, string user_and_passwd
         "Connection: keep-alive\r\n"
         "Authorization: Basic " + user_and_passwd + "\r\n"
         "\r\n";
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     if(send(sockfd, request.c_str(), request.length(), 0) < 0){
         ERR_EXIT("send()");
     }
