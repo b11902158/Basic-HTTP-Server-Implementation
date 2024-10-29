@@ -31,8 +31,8 @@ static int mod_table[] = {0, 2, 1};
 char *base64_encode(const unsigned char *data, size_t input_length, size_t *output_length);
 string generate_boundary(string content);
 string url_Encode(string url);
-bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo);
-bool get_file(int sockfd, string filename, string myhost, string user_and_passwd);
+bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo, bool is_authorized);
+bool get_file(int sockfd, string filename, string myhost, string user_and_passwd, bool is_authorized);
 char buffer[BUFFER_SIZE];
 struct sockaddr_in addr;
 int main(int argc , char *argv[]){
@@ -41,10 +41,6 @@ int main(int argc , char *argv[]){
         mkdir("files", 0755);
     if(argc != 3 && argc != 4){
         fprintf(stderr, "Usage: ./client [host] [port] [username:password]\n");
-        return -1;
-    }
-    if(argc == 3){
-        fprintf(stderr, "Invalid user or wrong password.\n");
         return -1;
     }
     int sockfd;
@@ -62,32 +58,37 @@ int main(int argc , char *argv[]){
     if(connect(sockfd, (struct sockaddr*)&addr, sizeof(addr)) < 0){
         ERR_EXIT("connect()");
     }
-    size_t output_length;
-    char *encode = base64_encode((unsigned char*)argv[3], strlen(argv[3]), &output_length);
-    string user_and_passwd(encode, output_length);
     string myhost = string(argv[1]) + ":" + string(argv[2]);
-    string autho_request = 
-        "GET /upload/file HTTP/1.1\r\n"
-        "Host: " + myhost + "\r\n"
-        "User-Agent: CN2024Client/1.0\r\n"
-        "Connection: keep-alive\r\n"
-        "Authorization: Basic " + user_and_passwd + "\r\n"
-        "\r\n";
-    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
-    if(send(sockfd, autho_request.c_str(), autho_request.length(), 0) < 0){
-        ERR_EXIT("send()");
-    }
-    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
-    if((read(sockfd, buffer, BUFFER_SIZE)) < 0){
-        ERR_EXIT("read()");
-    }
-    string autho_response(buffer);
-    size_t end_of_line = autho_response.find("\r\n");
-    string status = autho_response.substr(0, end_of_line);
-    if(autho_response.find("401") != string::npos){
-        fprintf(stderr, "Invalid user or wrong password.\n");
-        close(sockfd);
-        return -1;
+    string user_and_passwd;
+    bool is_authorized = false;
+    if(argc == 4){
+        size_t output_length;
+        char *encode = base64_encode((unsigned char*)argv[3], strlen(argv[3]), &output_length);
+        user_and_passwd = string(encode, output_length);
+        string autho_request = 
+            "GET /upload/file HTTP/1.1\r\n"
+            "Host: " + myhost + "\r\n"
+            "User-Agent: CN2024Client/1.0\r\n"
+            "Connection: keep-alive\r\n"
+            "Authorization: Basic " + user_and_passwd + "\r\n"
+            "\r\n";
+        connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
+        if(send(sockfd, autho_request.c_str(), autho_request.length(), 0) < 0){
+            ERR_EXIT("send()");
+        }
+        connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
+        if((read(sockfd, buffer, BUFFER_SIZE)) < 0){
+            ERR_EXIT("read()");
+        }
+        string autho_response(buffer);
+        size_t end_of_line = autho_response.find("\r\n");
+        string status = autho_response.substr(0, end_of_line);
+        if(autho_response.find("401") != string::npos){
+            fprintf(stderr, "Invalid user or wrong password.\n");
+            close(sockfd);
+            return -1;
+        }
+        is_authorized = true;
     }
     string input;
     string command;
@@ -108,7 +109,7 @@ int main(int argc , char *argv[]){
             if(filename.empty())
                 cerr << "Usage: put [file]" << endl;
             else{
-                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, false);
+                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, false, is_authorized);
                 if(is_succeed)
                     cout << "Command succeeded." << endl;
                 else
@@ -119,7 +120,7 @@ int main(int argc , char *argv[]){
             if(filename.empty())
                 cerr << "Usage: putv [file]" << endl;
             else{
-                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, true);
+                bool is_succeed = send_file(sockfd, filename, myhost, user_and_passwd, true, is_authorized);
                 if(is_succeed)
                     cout << "Command succeeded." << endl;
                 else
@@ -130,7 +131,7 @@ int main(int argc , char *argv[]){
             if(filename.empty())
                 cerr << "Usage: get [file]" << endl;
             else{
-                bool is_succeed = get_file(sockfd, filename, myhost, user_and_passwd);
+                bool is_succeed = get_file(sockfd, filename, myhost, user_and_passwd, is_authorized);
                 if(is_succeed)
                     cout << "Command succeeded." << endl;
                 else
@@ -150,7 +151,7 @@ int main(int argc , char *argv[]){
     return 0;
 }
 
-bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo){
+bool send_file(int sockfd, string filepath, string myhost, string user_and_passwd, bool isvideo, bool is_authorized){
     FILE *file = fopen(filepath.c_str(), "rb");
     if(file == NULL)
         return false;
@@ -195,8 +196,11 @@ bool send_file(int sockfd, string filepath, string myhost, string user_and_passw
         "POST " + api + " HTTP/1.1\r\n"
         "Host: " + myhost + "\r\n"
         "User-Agent: CN2024Client/1.0\r\n"
-        "Connection: keep-alive\r\n"
-        "Authorization: Basic " + user_and_passwd + "\r\n"
+        "Connection: keep-alive\r\n";
+    if(is_authorized)
+        request += 
+        "Authorization: Basic " + user_and_passwd + "\r\n";
+    request +=
         "Content-Type: multipart/form-data; boundary=" + boundary + "\r\n"
         "Content-Length: " + to_string(body.length()) + "\r\n"
         "\r\n" + body;
@@ -216,16 +220,18 @@ bool send_file(int sockfd, string filepath, string myhost, string user_and_passw
     
 }
 
-bool get_file(int sockfd, string filename, string myhost, string user_and_passwd){
+bool get_file(int sockfd, string filename, string myhost, string user_and_passwd, bool is_authorized){
     string filename_encoded = url_Encode(filename);
     string api = "/api/file/" + filename_encoded;
     string request = 
         "GET " + api + " HTTP/1.1\r\n"
         "Host: " + myhost + "\r\n"
         "User-Agent: CN2024Client/1.0\r\n"
-        "Connection: keep-alive\r\n"
-        "Authorization: Basic " + user_and_passwd + "\r\n"
-        "\r\n";
+        "Connection: keep-alive\r\n";
+    if(is_authorized)
+        request += 
+        "Authorization: Basic " + user_and_passwd + "\r\n";
+    request += "\r\n";
     connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     if(send(sockfd, request.c_str(), request.length(), 0) < 0){
         ERR_EXIT("send()");
