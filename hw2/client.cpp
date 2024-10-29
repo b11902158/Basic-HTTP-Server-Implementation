@@ -73,6 +73,7 @@ int main(int argc , char *argv[]){
         "Connection: keep-alive\r\n"
         "Authorization: Basic " + user_and_passwd + "\r\n"
         "\r\n";
+    connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
     if(send(sockfd, autho_request.c_str(), autho_request.length(), 0) < 0){
         ERR_EXIT("send()");
     }
@@ -234,6 +235,7 @@ bool get_file(int sockfd, string filename, string myhost, string user_and_passwd
     size_t n = read(sockfd, buffer, BUFFER_SIZE);
     response += string(buffer,n);
     while(response.find("\r\n\r\n") == string::npos){
+        connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
         n = read(sockfd, buffer, BUFFER_SIZE);
         response += string(buffer,n);
     }
@@ -246,6 +248,7 @@ bool get_file(int sockfd, string filename, string myhost, string user_and_passwd
         size_t clen_end = response.find("\r\n", clen_pos);
         string clen = response.substr(clen_pos, clen_end - clen_pos);
         while(response.length() < headers.length() + stoi(clen)){
+            connect(sockfd, (struct sockaddr*)&addr, sizeof(addr));
             n = read(sockfd, buffer, BUFFER_SIZE);
             response += string(buffer,n);
         }
