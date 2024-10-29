@@ -523,20 +523,26 @@ void send_File(int connfd, FILE *file, string filepath){
     size_t bytes_read = fread(buffer, sizeof(char), BUFFER_SIZE, file);
     fclose(file);
     string content(buffer, bytes_read);
-    string extension = filepath.substr(filepath.find_last_of("."));
     string contentType; 
-    if(extension == ".html" || extension == ".rhtml")
-        contentType = "text/html";
-    else if(extension == ".mp4" || extension == ".m4v")
-        contentType = "video/mp4";
-    else if(extension == ".m4s")
-        contentType = "video/iso.segment";
-    else if(extension == ".m4a")
-        contentType = "audio/mp4";
-    else if(extension == ".mpd")
-        contentType = "application/dash+xml";
-    else
+    size_t extent_pos = filepath.find_last_of(".");
+    if(extent_pos == string::npos){
         contentType = "text/plain";
+    }
+    else{
+        string extension = filepath.substr(extent_pos);
+        if(extension == ".html" || extension == ".rhtml")
+            contentType = "text/html";
+        else if(extension == ".mp4" || extension == ".m4v")
+            contentType = "video/mp4";
+        else if(extension == ".m4s")
+            contentType = "video/iso.segment";
+        else if(extension == ".m4a")
+            contentType = "audio/mp4";
+        else if(extension == ".mpd")
+            contentType = "application/dash+xml";
+        else
+            contentType = "text/plain";
+    }
     string header = 
         "HTTP/1.1 200 OK\r\n"
         "Server: CN2024Server/1.0\r\n"
